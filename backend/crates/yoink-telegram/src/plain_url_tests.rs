@@ -58,15 +58,7 @@ fn clips_are_durations_or_absolute_colon_times_never_playlist_selectors() {
         assert_eq!(parsed.clip, Some(ClipRange::new(start, end).unwrap()));
         assert_eq!(parsed.playlist, None);
     }
-    for suffix in [
-        "10",
-        "1-2",
-        "1 0",
-        "10 00:01",
-        "1 2 3",
-        "1 NaN",
-        "--height best",
-    ] {
+    for suffix in ["10", "1-2", "1 0", "1 2 3", "1 NaN", "--height best"] {
         assert_eq!(
             parse_value(message(&format!("{url} {suffix}"), url)),
             Some(Err(()))
@@ -82,6 +74,37 @@ fn clips_are_durations_or_absolute_colon_times_never_playlist_selectors() {
     let source = format!("{url}?t=1m2s");
     let result = parse_value(message(&source, &source));
     assert!(matches!(result, Some(Ok(Action::AskEnd {start, ..})) if start == 62.0));
+}
+
+#[test]
+fn colon_duration_suffix_preserves_valid_absolute_ends() {
+    let url = "https://youtu.be/kjomxWI0u8w?si=Xqqk3CDy7QBT4_ww&t=150";
+    for (suffix, end) in [
+        ("2:30", 300.0),
+        ("1:00", 210.0),
+        ("3:00", 180.0),
+        ("150", 300.0),
+    ] {
+        let parsed = media(&format!("{url} {suffix}"), url);
+        assert_eq!(parsed.url, url);
+        assert_eq!(parsed.clip, Some(ClipRange::new(150.0, end).unwrap()));
+    }
+    for suffix in ["0", "0:00", "1:60", "NaN", "-1:00"] {
+        assert_eq!(
+            parse_value(message(&format!("{url} {suffix}"), url)),
+            Some(Err(()))
+        );
+    }
+    let url = "https://example.test/video";
+    assert_eq!(
+        media(&format!("{url} 10 00:01"), url).clip,
+        Some(ClipRange::new(10.0, 11.0).unwrap())
+    );
+    let url = "https://example.test/video?start=150";
+    assert_eq!(
+        media(&format!("{url} 2:30"), url).clip,
+        Some(ClipRange::new(150.0, 300.0).unwrap())
+    );
 }
 
 #[test]

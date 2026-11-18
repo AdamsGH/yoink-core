@@ -391,6 +391,12 @@ await mkdir(path.join(cookieFileDir, 'allowed'), { recursive: true, mode: 0o755 
     '-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x120:d=1','-f','lavfi','-i','sine=frequency=440:sample_rate=44100:duration=1',
     '-map','0:v:0','-map','1:a:0','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-movflags','+faststart','/fixture/sample.mp4'],20000);
   mediaBytes=await readFile(path.join(fixtureDir,'sample.mp4'));
+  let longMediaBytes;
+  if (scenario === 'all' || scenario === 'urls') {
+    await helperContainer(['--network','none','--entrypoint','ffmpeg','--mount',`type=bind,source=${fixtureDir},target=/fixture`,image,
+      '-hide_banner','-loglevel','error','-stream_loop','2','-i','/fixture/sample.mp4','-c','copy','/fixture/long.mp4'],20000);
+    longMediaBytes = await readFile(path.join(fixtureDir, 'long.mp4'));
+  }
   assert(mediaBytes.length>100); assert(isoBmffMdatPayloads(mediaBytes).length>0);
   await helperContainer(['--network','none','--entrypoint','ffmpeg','--mount',`type=bind,source=${fixtureDir},target=/fixture`,image,
     '-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=red:s=160x120:d=1','-f','lavfi','-i','sine=frequency=880:sample_rate=44100:duration=1',
@@ -400,7 +406,7 @@ await mkdir(path.join(cookieFileDir, 'allowed'), { recursive: true, mode: 0o755 
   const playlistMedia = [mediaBytes, await readFile(path.join(fixtureDir,'red.mp4'))];
   const imageBytes = await readFile(path.join(fixtureDir,'image.png'));
   botApi=new BotApiFixture({mediaBytes, ...(scenario === 'live-youtube' ? { maxRequestBytes: 65 * 1024 * 1024, maxUploadBytes: 64 * 1024 * 1024 } : {})}); apiPort=await botApi.start();
-  sourceFixture=new SourceHttpFixture({mediaBytes,cookieSecret,playlistMedia,imageBytes}); sourcePort=await sourceFixture.start();
+  sourceFixture=new SourceHttpFixture({mediaBytes,longMediaBytes,cookieSecret,playlistMedia,imageBytes}); sourcePort=await sourceFixture.start();
   if (scenario === 'all' || scenario === 'adaptive') sourceFixture.adaptiveSource = await createAdaptiveSource({ fixtureDir, helperContainer, image });
   if (scenario === 'all' || scenario === 'formats') sourceFixture.formatSource = new FormatSource(cookieSecret);
   proxyFixture=new AuthenticatedProxyFixture({originPort:sourcePort,authorization:proxyAuth}); proxyPort=await proxyFixture.start();

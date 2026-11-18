@@ -77,6 +77,7 @@ docker run --rm --network=bridge $options --entrypoint bash "$image" -euo pipefa
 
 # --bind deliberately keeps act's default checkout skip. Remote checkout cannot
 # fetch the temporary snapshot commit. All other workflow steps stay unchanged.
+node scripts/ci/action-cache.mjs .github/workflows/ci.yml /ci/cache/actions
 # GitHub cancelled HTTP/2 action downloads. Keep HTTP/1.1 local to act's client.
 GODEBUG=http2client=0 act pull_request --workflows .github/workflows/ci.yml --job "$job" \
     --eventpath /ci/event.json --actor AdamsGH \

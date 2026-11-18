@@ -3,7 +3,7 @@ use teloxide::types::{Message, MessageEntityKind};
 use url::Url;
 use yoink_domain::{ClipRange, DownloadPreferenceOverrides, MediaMode};
 
-use super::media_command::{ParsedMedia, parse_time, query_start};
+use super::media_command::{ParsedMedia, inline_end, parse_time, query_start};
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Action {
@@ -91,12 +91,7 @@ pub(super) fn parse(message: &Message, bot_id: u64) -> Option<Result<Action, ()>
             [start, end] => (parse_time(start)?, *end),
             _ => return Err(()),
         };
-        let value = parse_time(range.1)?;
-        let end = if range.1.contains(':') {
-            value
-        } else {
-            range.0 + value
-        };
+        let end = inline_end(range.0, range.1)?;
         media.clip = Some(ClipRange::new(range.0, end).map_err(|_| ())?);
         Ok(Some(Action::Download(media)))
     })();

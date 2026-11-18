@@ -47,6 +47,17 @@ export async function runPlainUrlScenarios(context) {
     assert(Math.abs(clipRange.end_seconds - 0.6) < 1e-9);
     assert.equal((await h.request(clip.operationId)).params.playlist ?? null, null);
 
+    const timestampSource = `${source}&t=0.2`;
+    const timestampText = `${timestampSource} 0:00:01`;
+    const timestampClip = await h.execute('URL timestamp with absolute colon end', timestampText, method,
+      { video: true, audio: true, durationMin: 0.65, durationMax: 1.1 }, contract, entity(timestampText, timestampSource));
+    assert.deepEqual((await h.request(timestampClip.operationId)).clip_range, { start_seconds: 0.2, end_seconds: 1 });
+    const durationSource = `http://127.0.0.1:${sourcePort}/long.mp4?t=1`;
+    const durationText = `${durationSource} 0:01`;
+    const durationClip = await h.execute('URL timestamp with equal colon duration', durationText, method,
+      { video: true, audio: true, durationMin: 0.8, durationMax: 1.2 }, contract, entity(durationText, durationSource));
+    assert.deepEqual((await h.request(durationClip.operationId)).clip_range, { start_seconds: 1, end_seconds: 2 });
+
     const countBeforeInvalid = await count();
     await reply(`${source} 7`, entity(`${source} 7`), 'Send one visible');
     await withRussianPreference(fixtureSql, () => reply(`${source} bad`, { ...entity(`${source} bad`), language: 'en' }, 'Отправьте одну'));

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Writable } from 'node:stream';
+import { cacheAction, pinnedActions } from './action-cache.mjs';
 import { BUILDKIT, cleanupOwned, controllerArgs, createSnapshot, HELPER_FILES, humanIdentity, imageWasAbsent, isolatedEnv, localJob, requireStorageSpace, resilientOutput, safeSourcePath } from './local.mjs';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
@@ -225,6 +226,23 @@ function ownedState() {
   return { id: 'owned', directory: '/tmp/owned', checkout: '/tmp/owned/source', owner: '1000:1000', controller: 'owned-controller', builder: 'owned-builder', image: 'owned:runner', volume: 'owned-volume', network: 'owned-network',
     hasController: true, hasBuilder: true, hasVolume: true, hasNetwork: true, hasImage: true, ownsBuildkitImage: true, needsOwnership: true };
 }
+
+test('action cache fetches the exact pin after its branch loses the commit', t => {
+  const f = fixture(t);
+  const pin = f.original;
+  f.git(f.source, 'checkout', '--quiet', '--orphan', 'replacement');
+  f.git(f.source, 'rm', '--quiet', '-rf', '.');
+  writeFileSync(path.join(f.source, 'new.txt'), 'replacement history\n');
+  f.commit(f.source, 'Replace action history');
+  f.git(f.source, 'branch', '-D', 'master');
+  const uses = `fixture/action@${pin}`;
+  assert.deepEqual(pinnedActions(`  - uses: ${uses} # pinned\n  uses: ${uses}\n  - uses: fixture/action@main\n`), [uses]);
+  const cached = cacheAction(path.join(f.directory, 'actions'), uses, f.source);
+  assert.equal(f.git(cached, 'rev-parse', 'HEAD'), pin);
+  assert.equal(f.git(cached, 'rev-parse', '--is-shallow-repository'), 'false');
+  assert.equal(readFileSync(path.join(cached, 'tracked.txt'), 'utf8'), 'committed\n');
+  assert.throws(() => cacheAction(f.directory, '../../escape@main'), /pinned GitHub action/);
+});
 
 test('cleanup removes only owned resources and restores snapshot ownership before unlinking', async () => {
   const state = ownedState();

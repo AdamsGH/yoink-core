@@ -380,9 +380,10 @@ fn parse_media_args(
     Ok((Some(playlist_range(token, false)?), None))
 }
 
-fn inline_end(start: f64, token: &str) -> Result<f64, ()> {
+pub(super) fn inline_end(start: f64, token: &str) -> Result<f64, ()> {
     let value = parse_time(token)?;
-    if token.contains(':') {
+    // Preserve valid absolute ends. Earlier or equal colon times specify duration.
+    if token.contains(':') && value > start {
         Ok(value)
     } else {
         let end = start + value;
@@ -670,6 +671,8 @@ mod tests {
             (&[URL, "1", "1"][..], 1.0, 2.0),
             (&[URL, "00:01:00", "00:02:00"][..], 60.0, 120.0),
             (&["https://example.test/a?t=60", "30"][..], 60.0, 90.0),
+            (&["https://example.test/a?t=150", "2:30"][..], 150.0, 300.0),
+            (&[URL, "2:30", "1:00"][..], 150.0, 210.0),
             (
                 &["https://example.test/a?t=1h2m3s", "25"][..],
                 3723.0,

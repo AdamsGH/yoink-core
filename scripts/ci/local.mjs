@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const HELPER_FILES = ['scripts/ci/Dockerfile', 'scripts/ci/controller.sh', 'scripts/ci/local.mjs', 'scripts/ci/local.test.mjs'];
+export const HELPER_FILES = ['scripts/ci/Dockerfile', 'scripts/ci/controller.sh', 'scripts/ci/local.mjs', 'scripts/ci/local.test.mjs', 'scripts/ci/action-cache.mjs'];
 export const BUILDKIT = 'moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea';
 const HOST_SOCKET = 'unix:///var/run/docker.sock';
 const SAFE_PATH = '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin';

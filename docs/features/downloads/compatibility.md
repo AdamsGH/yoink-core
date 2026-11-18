@@ -33,6 +33,8 @@ For immediate `/cut`, a numeric END smaller than START means duration. Otherwise
 
 For trailing `URL START DURATION` on video/audio commands, a numeric final value means duration. These grammars are intentionally distinct.
 
+For trailing clip arguments, a colon-form final value later than START is an absolute end. A value at or before START means duration. This also applies to plain URLs with a `t` or `start` timestamp. For example, `URL?t=150 2:30` selects seconds 150 through 300. `/cut` and interactive end-time input retain their separate rules.
+
 `/cut URL` and `/cut URL START` open the private clip dialog. Confirmation freezes the selected ranges and quality.
 
 ## Plain URL messages

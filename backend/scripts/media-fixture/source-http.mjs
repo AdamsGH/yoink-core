@@ -18,8 +18,9 @@ export class SourceHttpFixture {
   #progress = new Set();
   #cookieImportResponses = new Map();
   #cookieImportRequests = [];
-  constructor({ mediaBytes, cookieSecret, playlistMedia = [mediaBytes], imageBytes }) {
+  constructor({ mediaBytes, longMediaBytes, cookieSecret, playlistMedia = [mediaBytes], imageBytes }) {
     this.mediaBytes = mediaBytes;
+    this.longMediaBytes = longMediaBytes;
     this.cookieSecret = cookieSecret;
     this.playlistMedia = playlistMedia;
     this.imageBytes = imageBytes;
@@ -58,6 +59,11 @@ export class SourceHttpFixture {
       if (req.url.includes('case=revoked-queued')) this.#revokedQueued++;
       if (req.url.includes('case=late-proxy-queued')) this.#lateProxyQueued++;
       const url = new URL(req.url, 'http://fixture.invalid');
+      if (url.pathname === '/long.mp4' && this.longMediaBytes) {
+        res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': this.longMediaBytes.length });
+        res.end(this.longMediaBytes);
+        return;
+      }
       if (url.pathname.startsWith('/cookie-import/')) {
         this.#cookieImportRequests.push({ path: req.url, method: req.method, headers: { ...req.headers } });
         const response = this.#cookieImportResponses.get(url.pathname);
