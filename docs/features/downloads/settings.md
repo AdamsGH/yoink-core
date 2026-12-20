@@ -21,7 +21,7 @@ The [typed settings parser](../../../backend/crates/yoink-downloads/src/settings
 
 ## Concurrent edits
 
-GET and successful PATCH responses include an ETag. The Mini App sends the last revision in `If-Match` and submits only changed writable fields.
+GET and successful PATCH responses include the same revision in `ETag` and `X-Settings-ETag`. The Mini App prefers `X-Settings-ETag` because proxies can weaken or remove `ETag`. It sends the last revision in `If-Match` and submits only changed writable fields.
 
 A stale revision returns HTTP 409. The settings form keeps the draft and requires explicit reload before another save. Reload discards that draft and reads the current server values.
 

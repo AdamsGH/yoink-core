@@ -56,7 +56,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
-    "i18next": "^25.10.10",
+    "i18next": "^27.2.15",
     "lucide-react": "^1.7.0",
     "motion": "^12.38.0",
     "react": "^19.2.4",
@@ -66,7 +66,7 @@
     "react-i18next": "^17.0.0",
     "react-markdown": "^9.1.0",
     "react-resizable-panels": "^4.11.2",
-    "react-router": "^7.18.4",
+    "react-router": "^7.18.8",
     "recharts": "^3.8.1",
     "remark-gfm": "^4.0.1",
     "shiki": "^3.23.0",
@@ -83,7 +83,7 @@
     "@vitejs/plugin-react": "^6.0.1",
     "tailwindcss": "^4.2.2",
     "typescript": "^6.0.2",
-    "vite": "^8.3.5",
+    "vite": "^8.4.4",
     "vite-tsconfig-paths": "^6.1.1"
   }
 }

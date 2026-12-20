@@ -430,6 +430,7 @@ async fn settings_http_etag_no_store_and_atomic_conflict() {
     assert_eq!(get.status(), StatusCode::OK);
     assert_eq!(get.headers()["cache-control"], "no-store");
     let etag = get.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(get.headers()["x-settings-etag"], etag);
     let make = || {
         Request::builder()
             .method("PATCH")
@@ -443,6 +444,7 @@ async fn settings_http_etag_no_store_and_atomic_conflict() {
     let first = app.clone().oneshot(make()).await.unwrap();
     assert_eq!(first.status(), StatusCode::OK);
     assert_ne!(first.headers()["etag"], etag);
+    assert_eq!(first.headers()["x-settings-etag"], first.headers()["etag"]);
     let replay = app.clone().oneshot(make()).await.unwrap();
     assert_eq!(replay.status(), StatusCode::CONFLICT);
     assert_eq!(replay.headers()["cache-control"], "no-store");

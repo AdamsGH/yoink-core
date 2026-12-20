@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { MessageSquare, Pencil, Plus, RefreshCw, Settings2, Trash2 } from 'lucide-react'
 
@@ -79,7 +80,7 @@ function ManualThreadInput({
   )
 }
 
-function threadLabel(policy: ThreadPolicy, t: (key: string, opts?: Record<string, unknown>) => string): string {
+function threadLabel(policy: ThreadPolicy, t: TFunction): string {
   if (policy.name) return policy.name
   if (policy.thread_id == null) return t('groups.threads.main_chat')
   return t('groups.threads.thread_n', { id: policy.thread_id })

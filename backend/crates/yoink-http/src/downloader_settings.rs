@@ -59,6 +59,14 @@ fn map_error(e: DownloadError) -> ApiError {
         ),
     }
 }
+fn settings_response(value: yoink_downloads::UserSettings) -> impl IntoResponse {
+    // Compression proxies can weaken or remove the standard ETag.
+    let tag = format!("\"{}\"", value.revision);
+    (
+        [("etag", tag.clone()), ("x-settings-etag", tag)],
+        no_store(value),
+    )
+}
 async fn read(State(s): State<AuthState>, h: HeaderMap) -> Result<impl IntoResponse, ApiError> {
     let actor = authenticated_id(s.service()?, &h)?;
     let value = s
@@ -66,10 +74,7 @@ async fn read(State(s): State<AuthState>, h: HeaderMap) -> Result<impl IntoRespo
         .user_settings(actor as u64)
         .await
         .map_err(map_error)?;
-    Ok((
-        [("etag", format!("\"{}\"", value.revision))],
-        no_store(value),
-    ))
+    Ok(settings_response(value))
 }
 async fn patch(
     State(s): State<AuthState>,
@@ -93,8 +98,5 @@ async fn patch(
         .patch_user_settings(actor as u64, body, revision)
         .await
         .map_err(map_error)?;
-    Ok((
-        [("etag", format!("\"{}\"", value.revision))],
-        no_store(value),
-    ))
+    Ok(settings_response(value))
 }

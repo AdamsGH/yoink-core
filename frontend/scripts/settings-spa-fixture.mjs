@@ -12,7 +12,8 @@ import { promisify } from 'node:util'
 import { createServer } from 'vite'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const binary = fileURLToPath(new URL('../../backend/target/debug/yoink-server', import.meta.url))
+const binary = process.env.YOINK_FIXTURE_SERVER || fileURLToPath(new URL('../../backend/target/debug/yoink-server', import.meta.url))
+const check = process.argv.includes('--check')
 const directory = await mkdtemp(path.join(tmpdir(), 'yoink-settings-spa-'))
 const bot = '123456:settings-fixture'
 const env = {
@@ -54,9 +55,22 @@ try {
   })
   assert.equal(login.status, 200)
   const token = await login.json()
+  const saves = []
+  let revision
+  function configure(proxy) {
+    if (!check) return
+    proxy.on('proxyRes', (response, request) => {
+      if (request.url !== '/api/v1/dl/settings') return
+      if (request.method === 'PATCH') {
+        saves.push({ status: response.statusCode, match: request.headers['if-match'], expected: revision })
+      }
+      revision = response.headers.etag
+      if (response.headers.etag) response.headers.etag = 'W/' + response.headers.etag
+    })
+  }
   vite = await createServer({
     root, envDir: false, cacheDir: path.join(directory, 'vite-cache'),
-    server: { host: '127.0.0.1', port: 0, open: false, proxy: { '/api': { target: base } } },
+    server: { host: '127.0.0.1', port: 0, open: false, proxy: { '/api': { target: base, configure } } },
     plugins: [{
       name: 'settings-fixture-login',
       configureServer(server) {
@@ -69,9 +83,45 @@ try {
     }],
   })
   await vite.listen()
-  console.log(`Settings SPA fixture ready: http://127.0.0.1:${vite.httpServer.address().port}`)
-  console.log('Bootstrap: fetch /__settings_fixture/login, store access_token in localStorage, then open /settings.')
-  await stopped
+  const origin = `http://127.0.0.1:${vite.httpServer.address().port}`
+  if (check) {
+    const { launchBrowser } = await import('../../backend/scripts/media-fixture/browser-client.mjs')
+    const browser = await launchBrowser({
+      origin, bootstrapScript: `if (location.origin === ${JSON.stringify(origin)}) localStorage.setItem('access_token', ${JSON.stringify(token.access_token)})`,
+    })
+    try {
+      await browser.navigate(origin + '/settings', { timeoutMs: 30000 })
+      const toggle = 'document.querySelector("form [role=switch]")'
+      const submit = 'document.querySelector("form button[type=submit]")'
+      async function waitFor(expression) {
+        for (let i = 0; i < 300; i++) {
+          if (await browser.evaluate(expression)) return
+          await delay(50)
+        }
+        throw new Error('Settings check timed out: ' + expression)
+      }
+      await waitFor(`!!${toggle}`)
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await browser.evaluate(`${toggle}.click()`)
+        await waitFor(`!${submit}.disabled`)
+        await browser.evaluate(`${submit}.click()`)
+        await waitFor(`${submit}.disabled && !document.querySelector('fieldset').disabled`)
+        assert.equal(saves.length, attempt)
+        const { status, match, expected } = saves.at(-1)
+        assert.equal(status, 200)
+        assert.match(expected, /^"\d+"$/)
+        assert.equal(match, expected)
+        assert.notEqual(revision, expected)
+      }
+      console.log('Settings loaded and saved twice with weak proxy ETags.')
+    } finally {
+      await browser.close()
+    }
+  } else {
+    console.log(`Settings SPA fixture ready: ${origin}`)
+    console.log('Bootstrap: fetch /__settings_fixture/login, store access_token in localStorage, then open /settings.')
+    await stopped
+  }
 } finally {
   await vite?.close()
   if (child && child.exitCode === null) {
