@@ -81,6 +81,9 @@ fn run() -> Result<(), ()> {
         .env("LANG", "C.UTF-8")
         .env("HOME", &cwd)
         .env("TMPDIR", &cwd)
+        // Keep Deno's node compatibility symlink out of the scanned workspace.
+        // The bundled EJS solver runs without a writable cache.
+        .env("DENO_DIR", "/usr/local/share/deno")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .envs(allowed_env);
     let _error = command.exec();

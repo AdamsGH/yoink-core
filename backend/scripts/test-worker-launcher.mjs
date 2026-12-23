@@ -16,12 +16,15 @@ const settings = {
   YOINK_WORKER_ALLOWED_PRIVATE_ORIGINS: '["http://127.0.0.1:9"]',
   YOINK_WORKER_ALLOWED_PROXY_ORIGINS: '[]',
 };
-const result = spawnSync('docker', [
+const sandbox = [
   'run', '--rm', '--pull', 'never', '--network', 'none', '-i', '--read-only',
   '--tmpfs', '/tmp/yoink-work:rw,noexec,nosuid,size=256m,uid=10001,gid=10001,mode=0700',
   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '128', '--memory', '512m',
   ...Object.entries(settings).flatMap(([key, value]) => ['--env', `${key}=${value}`]),
-  '--entrypoint', 'sh', 'yoink/rust-backend:experimental', '-c',
+  '--entrypoint', 'sh', process.argv[2] ?? 'yoink/rust-backend:experimental', '-c',
+];
+const result = spawnSync('docker', [
+  ...sandbox,
   'mkdir -m 700 /tmp/yoink-work/fixture && cd /tmp/yoink-work/fixture && exec /usr/local/bin/yoink-worker-launcher',
 ], { input: `${JSON.stringify(request)}\n`, encoding: 'utf8', timeout: 20000, maxBuffer: 65536 });
 assert.ifError(result.error);
@@ -32,3 +35,14 @@ assert.deepEqual(JSON.parse(result.stdout), {
   event: { type: 'failure', class: 'network_denied' },
 });
 console.log('Default launcher: hardened container, isolated Python imports and full v2 request/settings passed.');
+
+// Deno's default cache creates a node symlink that the executor must reject.
+const deno = spawnSync('docker', [
+  ...sandbox,
+  'set -eu; mkdir -m 700 fixture; cd fixture; ' +
+  'yoink-worker-launcher -- /usr/local/bin/deno run --ext=js --no-code-cache --no-prompt --no-remote --no-lock --node-modules-dir=none --no-config --no-npm --cached-only -; ' +
+  'find . -type l -print',
+], { input: 'console.log(42)', encoding: 'utf8', timeout: 20000, maxBuffer: 65536 });
+assert.ifError(deno.error);
+assert.equal(deno.status, 0, deno.stderr);
+assert.equal(deno.stdout, '42\n', 'Deno must not create symlinks in the scanned workspace');
