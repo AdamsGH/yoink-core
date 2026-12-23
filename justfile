@@ -184,7 +184,7 @@ test-inbox-frontend:
     node --test plugins/yoink-inbox/frontend/tests/frontend.test.mjs
 
 test-insight-frontend:
-    node --test plugins/yoink-insight/frontend/tests/credentials.test.mjs
+    node --test plugins/yoink-insight/frontend/tests/*.test.mjs
 
 test-downloader-frontend:
     node --test plugins/yoink-dl/frontend/tests/settings.test.mjs

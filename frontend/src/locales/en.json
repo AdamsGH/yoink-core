@@ -681,7 +681,7 @@
     "alias_add_title": "Add alias",
     "alias_field": "Aliases",
     "alias_builtin_conflict": "is a built-in alias and cannot be overridden.",
-    "alias_field_hint": "Type and press comma or Enter to add. Each word triggers the same prompt.",
+    "alias_field_hint": "Separate aliases with a comma or Enter. Each alias runs the same prompt.",
     "alias_prompt_field": "Prompt instruction",
     "alias_prompt_placeholder": "e.g. Focus on technical details and code examples.",
     "alias_domains_field": "Auto-apply on domains (optional)",
