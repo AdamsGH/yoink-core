@@ -85,7 +85,8 @@ def local_extraction(video=False):
     original = yt_dlp.YoutubeDL.urlopen
     def local_urlopen(downloader, request):
         url = urlsplit(request.url)
-        if url.hostname not in ("www.youtube.com", "youtube.com") or url.path not in (("/youtubei/v1/search", "/watch", "/youtubei/v1/player") if video else ("/youtubei/v1/search",)):
+        # yt-dlp probes /tv for player configuration. Use the local 404 to exercise its fallback.
+        if url.hostname not in ("www.youtube.com", "youtube.com") or url.path not in (("/youtubei/v1/search", "/watch", "/tv", "/youtubei/v1/player") if video else ("/youtubei/v1/search",)):
             raise AssertionError("search attempted a non-metadata request")
         request = request.copy()
         request.url = origin + url.path + ("?" + url.query if url.query else "")

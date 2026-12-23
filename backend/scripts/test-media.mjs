@@ -384,8 +384,8 @@ await mkdir(path.join(cookieFileDir, 'allowed'), { recursive: true, mode: 0o755 
   await seedFixtureRows();
   if (scenario === 'provider-routing') {
     const versions = JSON.parse(await helperContainer(['--network','none','--entrypoint','python',image,'-I','-c',
-      'import importlib.metadata,json; print(json.dumps({name:importlib.metadata.version(name) for name in ("yt-dlp","gallery-dl")}))'],15000));
-    assert.deepEqual(versions, { 'yt-dlp': '2026.8.19', 'gallery-dl': '1.32.13' }, 'provider response contracts require the pinned extractor versions');
+      'import importlib.metadata,json; print(json.dumps({name:importlib.metadata.version(name) for name in ("yt-dlp","yt-dlp-ejs","gallery-dl")}))'],15000));
+    assert.deepEqual(versions, { 'yt-dlp': '2026.12.12', 'yt-dlp-ejs': '0.9.0', 'gallery-dl': '1.32.13' }, 'provider response contracts require the pinned extractor versions');
   }
   await helperContainer(['--network','none','--entrypoint','ffmpeg','--mount',`type=bind,source=${fixtureDir},target=/fixture`,image,
     '-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=blue:s=160x120:d=1','-f','lavfi','-i','sine=frequency=440:sample_rate=44100:duration=1',

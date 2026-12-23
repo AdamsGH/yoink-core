@@ -74,11 +74,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target,sharing=locked \
     cargo test --locked -p yoink-stats-search
 
+FROM denoland/deno:latest AS deno
+
 FROM python:3.12-slim-bookworm@sha256:5d9e6adc9abd558bc0ce05f9ab16cef71328916fc9728f6b81e337af86a737e2 AS worker-runtime
+COPY --from=deno /usr/bin/deno /usr/local/bin/deno
 RUN apt-get update \
     && apt-get install --no-install-recommends -y ffmpeg ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir yt-dlp==2026.8.19 gallery-dl==1.32.13 readability-lxml==0.8.4.1 trafilatura==2.0.0 httpx==0.28.1 curl-cffi==0.16.3 ytmusicapi==1.12.3 transliterate==1.10.2 mutagen==1.48.1 \
+    && pip install --no-cache-dir yt-dlp==2026.12.12 yt-dlp-ejs==0.9.0 gallery-dl==1.32.13 readability-lxml==0.8.4.1 trafilatura==2.0.0 httpx==0.28.1 curl-cffi==0.16.3 ytmusicapi==1.12.3 transliterate==1.10.2 mutagen==1.48.1 \
+    && deno --version \
     && groupadd --gid 10001 yoink \
     && useradd --uid 10001 --gid yoink --no-create-home yoink \
     && mkdir -p /tmp/yoink-work \
