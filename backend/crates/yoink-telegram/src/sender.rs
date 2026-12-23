@@ -19,6 +19,43 @@ use yoink_downloads::{
 };
 
 use crate::media_caption::MediaCaption;
+use yoink_worker_protocol::{HttpSourceUrl, VideoPresentation, full_content_video_id};
+
+fn video_info(artifact: &DeliveryArtifact) -> Option<VideoPresentation> {
+    match artifact {
+        DeliveryArtifact::Upload(upload) => upload.video,
+        DeliveryArtifact::Cached(_) => None,
+    }
+}
+
+struct YoutubeVideo {
+    cover: url::Url,
+    start: Option<teloxide::types::Seconds>,
+}
+
+impl YoutubeVideo {
+    fn new(presentation: &DeliveryPresentation, info: Option<VideoPresentation>) -> Option<Self> {
+        if !presentation.first_unit || presentation.playlist || !presentation.clips.is_empty() {
+            return None;
+        }
+        let url = presentation.source_url.as_str();
+        let id = full_content_video_id(&HttpSourceUrl::parse(url).ok()?)?;
+        let start = crate::media_command::query_start(url)
+            .ok()
+            .flatten()
+            .filter(|seconds| {
+                *seconds >= 1.0
+                    && *seconds < f64::from(info.map_or(i32::MAX as u32, |v| v.duration))
+            })
+            .map(|seconds| teloxide::types::Seconds::from_seconds(seconds as u32));
+        Some(Self {
+            cover: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")
+                .parse()
+                .ok()?,
+            start,
+        })
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct TelegramDelivery {
@@ -144,6 +181,7 @@ fn input_media(
     spoiler: bool,
     caption: Option<&MediaCaption>,
 ) -> InputMedia {
+    let info = video_info(&artifact);
     let file = input_file(artifact);
     macro_rules! configure {
         ($media:expr) => {{
@@ -164,6 +202,12 @@ fn input_media(
         }
         MediaKind::Video => {
             let mut media = configure!(InputMediaVideo::new(file));
+            if let Some(info) = info {
+                media.width = Some(info.width);
+                media.height = Some(info.height);
+                media.duration = info.duration.try_into().ok();
+                media.supports_streaming = info.streaming.then_some(true);
+            }
             media.has_spoiler = spoiler;
             media.show_caption_above_media = caption.is_some_and(|caption| caption.above);
             InputMedia::Video(media)
@@ -230,18 +274,36 @@ fn validate_messages(
     Ok(receipts)
 }
 
+fn video_request(
+    mut request: <Bot as Requester>::SendVideo,
+    info: Option<VideoPresentation>,
+    start: Option<teloxide::types::Seconds>,
+) -> <Bot as Requester>::SendVideo {
+    if let Some(info) = info {
+        request = request
+            .width(info.width.into())
+            .height(info.height.into())
+            .duration(info.duration);
+        if info.streaming {
+            request = request.supports_streaming(true);
+        }
+    }
+    if let Some(start) = start {
+        request = request.start_timestamp(start);
+    }
+    request
+}
+
 async fn send_single(
     bot: &Bot,
     target: DeliveryTarget,
-    kind: MediaKind,
-    artifact: DeliveryArtifact,
+    (kind, artifact): (MediaKind, DeliveryArtifact),
+    presentation: Option<&DeliveryPresentation>,
     thread: Option<ThreadId>,
     spoiler: bool,
     caption: Option<&MediaCaption>,
 ) -> Result<Message, RequestError> {
     let chat = ChatId(target.chat_id());
-    let file = input_file(artifact);
-    let reply = media_reply(target);
     macro_rules! configure {
         ($request:expr) => {{
             let mut request = $request;
@@ -253,7 +315,7 @@ async fn send_single(
             if let Some(thread) = thread {
                 request = request.message_thread_id(thread);
             }
-            if let Some(reply) = reply {
+            if let Some(reply) = media_reply(target) {
                 request = request.reply_parameters(reply);
             }
             request.await
@@ -261,17 +323,59 @@ async fn send_single(
     }
     match kind {
         MediaKind::Photo => configure!(
-            bot.send_photo(chat, file)
+            bot.send_photo(chat, input_file(artifact))
                 .has_spoiler(spoiler)
                 .show_caption_above_media(caption.is_some_and(|caption| caption.above))
         ),
-        MediaKind::Video => configure!(
-            bot.send_video(chat, file)
-                .has_spoiler(spoiler)
-                .show_caption_above_media(caption.is_some_and(|caption| caption.above))
-        ),
-        MediaKind::Audio => configure!(bot.send_audio(chat, file)),
-        MediaKind::Document => configure!(bot.send_document(chat, file)),
+        MediaKind::Video => {
+            let info = video_info(&artifact);
+            let youtube = presentation.and_then(|p| YoutubeVideo::new(p, info));
+            let video = |file| {
+                let request = bot
+                    .send_video(chat, file)
+                    .has_spoiler(spoiler)
+                    .show_caption_above_media(caption.is_some_and(|caption| caption.above));
+                video_request(request, info, youtube.as_ref().and_then(|v| v.start))
+            };
+            // A cover URL can fail for private or deleted videos. Retry only an
+            // explicit rejection, never an ambiguous transport failure.
+            let Some(source) = youtube.as_ref().filter(|_| !spoiler) else {
+                return configure!(video(input_file(artifact)));
+            };
+            let first = match &artifact {
+                DeliveryArtifact::Cached(cached) => {
+                    InputFile::file_id(teloxide::types::FileId(cached.file_id().to_owned()))
+                }
+                DeliveryArtifact::Upload(upload) => {
+                    let Ok(file) = upload.file().try_clone() else {
+                        return configure!(video(input_file(artifact)));
+                    };
+                    InputFile::read(tokio::fs::File::from_std(file))
+                        .file_name(upload.filename.clone())
+                }
+            };
+            let result = configure!(video(first).cover(InputFile::url(source.cover.clone())));
+            if !matches!(
+                result,
+                Err(RequestError::Api(
+                    ApiError::FailedToGetUrlContent
+                        | ApiError::WrongFileIdOrUrl
+                        | ApiError::WrongHttpUrl
+                ))
+            ) {
+                return result;
+            }
+            if let DeliveryArtifact::Upload(upload) = &artifact {
+                use std::io::Seek;
+                let mut file = upload.file();
+                if file.rewind().is_err() {
+                    return result;
+                }
+            }
+            configure!(video(input_file(artifact)))
+        }
+        MediaKind::Audio => configure!(bot.send_audio(chat, input_file(artifact))),
+        MediaKind::Document => configure!(bot.send_document(chat, input_file(artifact))),
     }
 }
 
@@ -538,11 +642,14 @@ impl TelegramDelivery {
                     let message = send_single(
                         &bot,
                         target,
-                        kinds[0],
-                        artifacts
-                            .into_iter()
-                            .next()
-                            .ok_or(DeliveryError::Rejected)?,
+                        (
+                            kinds[0],
+                            artifacts
+                                .into_iter()
+                                .next()
+                                .ok_or(DeliveryError::Rejected)?,
+                        ),
+                        presentation.as_ref(),
                         thread,
                         spoiler,
                         caption.as_ref(),
@@ -650,48 +757,116 @@ fn classify_delivery_error_for_origin(error: &RequestError, cached: bool) -> Del
 
 #[cfg(test)]
 mod tests {
+    fn youtube() -> DeliveryPresentation {
+        DeliveryPresentation {
+            actor_id: 123,
+            actor_label: None,
+            source_url: "https://youtu.be/abcdefghijk?t=1m30s&si=private"
+                .parse()
+                .unwrap(),
+            clips: vec![],
+            language: "en".into(),
+            first_unit: true,
+            playlist: false,
+        }
+    }
+
+    #[test]
+    fn video_request_advertises_only_verified_streamable_uploads() {
+        use teloxide::requests::HasPayload;
+        let bot = Bot::new("123:fixture");
+        for streaming in [true, false] {
+            let info = VideoPresentation {
+                width: 854,
+                height: 480,
+                duration: 2461,
+                streaming,
+            };
+            let request = video_request(
+                bot.send_video(ChatId(1), InputFile::memory(vec![1])),
+                Some(info),
+                None,
+            );
+            let payload = request.payload_ref();
+            assert_eq!(payload.width, Some(854));
+            assert_eq!(payload.height, Some(480));
+            assert_eq!(payload.duration, Some(2461));
+            assert_eq!(payload.supports_streaming, streaming.then_some(true));
+        }
+    }
+
+    #[test]
+    fn youtube_presentation_is_only_for_the_original_video() {
+        let mut p = youtube();
+        let info = VideoPresentation {
+            width: 854,
+            height: 480,
+            duration: 90,
+            streaming: true,
+        };
+        assert!(YoutubeVideo::new(&p, Some(info)).unwrap().start.is_none());
+        p.playlist = true;
+        assert!(YoutubeVideo::new(&p, None).is_none());
+        p.playlist = false;
+        p.clips
+            .push(yoink_domain::ClipRange::new(1.0, 3.0).unwrap());
+        assert!(YoutubeVideo::new(&p, None).is_none());
+        p.clips.clear();
+        p.source_url = "https://example.org/watch?v=abcdefghijk&t=1"
+            .parse()
+            .unwrap();
+        assert!(YoutubeVideo::new(&p, None).is_none());
+    }
+
     #[tokio::test]
     async fn media_wire_omits_private_replies_but_preserves_group_replies_and_topics() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         for (chat, topic) in [(43, None), (-43, None), (-43, Some(8))] {
-            for grouped in [false, true] {
+            for (grouped, retry) in [(false, true), (false, false), (true, false)] {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                 let address = listener.local_addr().unwrap();
                 let server = tokio::spawn(async move {
-                    let (mut stream, _) = listener.accept().await.unwrap();
-                    let mut bytes = Vec::new();
-                    let mut chunk = [0; 4096];
-                    let (header_end, length) = loop {
-                        let n = stream.read(&mut chunk).await.unwrap();
-                        assert!(n > 0);
-                        bytes.extend_from_slice(&chunk[..n]);
-                        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let headers = String::from_utf8_lossy(&bytes[..end]);
-                            let length = headers
-                                .lines()
-                                .find_map(|line| {
-                                    let (key, value) = line.split_once(':')?;
-                                    key.eq_ignore_ascii_case("content-length")
-                                        .then(|| value.trim().parse::<usize>().unwrap())
-                                })
-                                .unwrap();
-                            break (end + 4, length);
+                    let mut bodies = Vec::new();
+                    for attempt in 0..=usize::from(retry) {
+                        let (mut stream, _) = listener.accept().await.unwrap();
+                        let mut bytes = Vec::new();
+                        let mut chunk = [0; 4096];
+                        let (header_end, length) = loop {
+                            let n = stream.read(&mut chunk).await.unwrap();
+                            assert!(n > 0);
+                            bytes.extend_from_slice(&chunk[..n]);
+                            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let headers = String::from_utf8_lossy(&bytes[..end]);
+                                let length = headers
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (key, value) = line.split_once(':')?;
+                                        key.eq_ignore_ascii_case("content-length")
+                                            .then(|| value.trim().parse::<usize>().unwrap())
+                                    })
+                                    .unwrap();
+                                break (end + 4, length);
+                            }
+                        };
+                        while bytes.len() < header_end + length {
+                            let n = stream.read(&mut chunk).await.unwrap();
+                            assert!(n > 0);
+                            bytes.extend_from_slice(&chunk[..n]);
                         }
-                    };
-                    while bytes.len() < header_end + length {
-                        let n = stream.read(&mut chunk).await.unwrap();
-                        assert!(n > 0);
-                        bytes.extend_from_slice(&chunk[..n]);
-                    }
-                    let body = String::from_utf8(bytes[header_end..].to_vec()).unwrap();
-                    let response =
-                        r#"{"ok":false,"error_code":400,"description":"Bad Request: fixture"}"#;
-                    stream.write_all(format!(
+                        let body = String::from_utf8(bytes[header_end..].to_vec()).unwrap();
+                        let response = if retry && attempt == 0 {
+                            r#"{"ok":false,"error_code":400,"description":"Bad Request: failed to get HTTP URL content"}"#
+                        } else {
+                            r#"{"ok":false,"error_code":400,"description":"Bad Request: fixture"}"#
+                        };
+                        stream.write_all(format!(
                         "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
                         response.len()
                     ).as_bytes()).await.unwrap();
-                    body
+                        bodies.push(body);
+                    }
+                    bodies
                 });
                 let bot = Bot::with_client(
                     "123:fixture",
@@ -719,8 +894,8 @@ mod tests {
                     send_single(
                         &bot,
                         target,
-                        MediaKind::Photo,
-                        cached(CachedMediaKind::Photo, "one", 1),
+                        (MediaKind::Video, cached(CachedMediaKind::Video, "one", 1)),
+                        Some(&youtube()),
                         thread,
                         false,
                         None,
@@ -729,7 +904,27 @@ mod tests {
                     .map(|_| ())
                 };
                 assert!(result.is_err());
-                let body = server.await.unwrap();
+                let bodies = tokio::time::timeout(Duration::from_secs(3), server)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let body = &bodies[0];
+                if retry {
+                    assert!(!bodies[1].contains("cover"));
+                    assert!(bodies[1].contains("start_timestamp"));
+                    assert_eq!(bodies[1].contains("reply_parameters"), chat < 0);
+                }
+                if !grouped {
+                    assert!(
+                        body.contains("https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg"),
+                        "{body}"
+                    );
+                    assert!(
+                        body.contains("start_timestamp") && body.contains("90"),
+                        "{body}"
+                    );
+                    assert!(!body.contains("si=private") && !body.contains("supports_streaming"));
+                }
                 assert_eq!(body.contains("reply_parameters"), chat < 0, "{body}");
                 assert_eq!(
                     body.contains("message_thread_id"),

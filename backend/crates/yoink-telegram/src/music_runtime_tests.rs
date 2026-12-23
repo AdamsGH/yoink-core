@@ -242,6 +242,7 @@ async fn central_inline_dispatch_preserves_downloader_authority_and_music_capaci
             None
         };
         let dependencies = crate::MessageDependencies {
+            qualities: Default::default(),
             music: Some((f.runtime.clone(), Duration::from_secs(120))),
             stats: None,
             lifecycle: crate::TelegramHandlerLifecycle::new(),
@@ -308,6 +309,7 @@ async fn central_music_authority_wait_obeys_supersession_shutdown_and_deadline()
             CancellationToken::new(),
         );
         let dependencies = crate::MessageDependencies {
+            qualities: Default::default(),
             music: Some((f.runtime.clone(), Duration::from_secs(120))),
             stats: None,
             lifecycle: crate::TelegramHandlerLifecycle::new(),
@@ -576,6 +578,7 @@ async fn dispatcher_music_song_and_deep_help_do_not_require_downloader() {
     let f = fixture(bot.clone(), false).await;
     let lifecycle = crate::TelegramHandlerLifecycle::new();
     let deps = crate::MessageDependencies {
+        qualities: Default::default(),
         downloads: None,
         upload: crate::CookieUploadDependency {
             config: None,
@@ -1142,6 +1145,7 @@ async fn passive_spotify_failure_is_reported_by_the_shared_dispatcher() {
     let (listener, bot) = wire().await;
     let f = fixture_with(bot.clone(), true, WorkerMode::NonMusic).await;
     let deps = crate::MessageDependencies {
+        qualities: Default::default(),
         downloads: None,
         upload: crate::CookieUploadDependency {
             config: None,

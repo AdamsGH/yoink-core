@@ -456,6 +456,7 @@ impl TelegramAdapter {
                 self.system,
                 DownloadsDependency(self.downloads.clone()),
                 MessageDependencies {
+                    qualities: listener.qualities.clone(),
                     downloads: self.downloads,
                     upload: CookieUploadDependency {
                         config: self.cookie_upload,
@@ -538,6 +539,7 @@ struct CookieUrlDependency(Option<CookieUrlConfig>);
 
 #[derive(Clone)]
 struct MessageDependencies {
+    qualities: quality::VideoQualities,
     downloads: Option<DownloadService>,
     upload: CookieUploadDependency,
     cookie_url: CookieUrlDependency,
@@ -1416,6 +1418,17 @@ async fn handle_message_admitted(
     }
     if let Command::Quality(valid) = command {
         if target.chat_id() > 0 {
+            if valid
+                && downloads.is_some()
+                && let Some(text) = dependencies.qualities.reply(&message, language)
+            {
+                let mut reply = bot.send_message(message.chat.id, text);
+                if let Some(thread) = message.thread_id {
+                    reply = reply.message_thread_id(thread);
+                }
+                let _ = reply.await;
+                return Ok(());
+            }
             quality::handle_command(
                 &bot,
                 &message,

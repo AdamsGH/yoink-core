@@ -27,6 +27,7 @@ pub(crate) type Observer =
 
 /// Preserve raw tag fields and commit membership before the next offset acknowledges them.
 pub(crate) struct RawPolling {
+    pub(super) qualities: crate::quality::VideoQualities,
     client: reqwest::Client,
     endpoint: Url,
     timeout: Duration,
@@ -50,6 +51,7 @@ impl RawPolling {
     ) -> Self {
         let (stop_token, stop_flag) = mk_stop_token();
         Self {
+            qualities: Default::default(),
             client,
             endpoint,
             timeout,
@@ -141,7 +143,19 @@ impl RawPolling {
             }
             // Teloxide captures raw JSON during decoding; from_value silently
             // turns otherwise valid updates into UpdateKind::Error.
-            let encoded = serde_json::to_vec(&value).map_err(|_| PollingError::InvalidResponse)?;
+            // Teloxide 0.17 accepts a null MIME type but loses the replied
+            // video when Telegram omits this optional field.
+            let mut typed = std::borrow::Cow::Borrowed(&value);
+            let video_path = "/message/reply_to_message/video";
+            if value
+                .pointer(video_path)
+                .is_some_and(|video| video.is_object() && video.get("mime_type").is_none())
+                && let Some(video) = typed.to_mut().pointer_mut(video_path)
+            {
+                video["mime_type"] = Value::Null;
+            }
+            let encoded =
+                serde_json::to_vec(typed.as_ref()).map_err(|_| PollingError::InvalidResponse)?;
             let update: Update =
                 serde_json::from_slice(&encoded).map_err(|_| PollingError::InvalidResponse)?;
             if let Some(observer) = &self.observer
@@ -172,6 +186,9 @@ impl RawPolling {
                 _ => true,
             };
             if valid_inline {
+                if let teloxide::types::UpdateKind::Message(message) = &update.kind {
+                    self.qualities.observe(message, &value);
+                }
                 decoded.push_back(update);
             }
         }
@@ -259,6 +276,47 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[tokio::test]
+    async fn quality_reply_keeps_only_the_requested_videos_display_fields() {
+        let mut polling = listener(None);
+        let chat = json!({"id": 123, "type": "private", "first_name": "User"});
+        let update = json!({"update_id": 41, "message": {
+            "message_id": 23, "date": 1700000000, "chat": chat, "text": "/quality",
+            "reply_to_message": {"message_id": 22, "date": 1700000000, "chat": chat,
+                "video": {"file_id": "original", "file_unique_id": "key", "duration": 8,
+                    "width": 1280, "height": 720, "qualities": [
+                        {"file_id": "secret", "width": 640, "height": 360, "codec": "h264"},
+                        {"width": 640, "height": 360, "codec": "not a codec"}
+                    ]}}
+        }});
+        polling.ingest(vec![update]).await.unwrap();
+        let teloxide::types::UpdateKind::Message(message) =
+            polling.pending.pop_front().unwrap().kind
+        else {
+            panic!("expected message")
+        };
+        let lang = yoink_i18n::Language::English;
+        let mut other = message.clone();
+        other.chat.id = teloxide::types::ChatId(456);
+        assert!(
+            !polling
+                .qualities
+                .reply(&other, lang)
+                .unwrap()
+                .contains("h264")
+        );
+        let reply = polling.qualities.reply(&message, lang).unwrap();
+        assert!(reply.ends_with("1280x720\n640x360 h264"));
+        assert!(!reply.contains("secret"));
+        assert!(
+            !polling
+                .qualities
+                .reply(&message, lang)
+                .unwrap()
+                .contains("h264")
+        );
     }
 
     #[tokio::test]

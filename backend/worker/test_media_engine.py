@@ -12,6 +12,26 @@ import tool_guard
 
 
 class MediaEngineTests(unittest.TestCase):
+    def test_video_presentation_uses_final_container_and_box_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fixture.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=320x240:duration=1.2",
+                            "-c:v", "libx264", str(path)], check=True)
+            for expected in (False, True):
+                if expected:
+                    target = path.with_name("fast.mp4")
+                    subprocess.run(media_engine._ffmpeg_args("ffmpeg", path, target, {}, "video"), check=True)
+                    path = target
+                info, _ = media_engine._probe(path, "ffprobe", 10)
+                self.assertTrue(media_engine._already_compatible(info, "mp4", {}))
+                self.assertFalse(media_engine._already_compatible(info, "mp4", {"audio_codec": "aac"}))
+                self.assertEqual(media_engine.video_presentation(path, path.stat().st_size, info),
+                                 {"width": 320, "height": 240, "duration": 2, "streaming": expected})
+            path.write_bytes(b"\x00\x00\x00\x03moov")
+            self.assertFalse(media_engine._fast_start(path, 8))
+            info["format"]["duration"] = "N/A"
+            self.assertIsNone(media_engine.video_presentation(path, 8, info))
+
     def test_format_selection_honors_height_and_audio_codec(self):
         from yt_dlp import YoutubeDL
         formats = [{'format_id': 'high', 'height': 1080, 'vcodec': 'vp9', 'acodec': 'opus', 'url': 'https://fixture.invalid/high'}]
@@ -32,6 +52,26 @@ class MediaEngineTests(unittest.TestCase):
             media_engine._format_expression("audio", {"audio_codec": "opus"}),
             "bestaudio[acodec*=opus]/bestaudio/best",
         )
+
+    def test_video_prefers_native_aac_and_falls_back_to_audio_only_conversion(self):
+        from yt_dlp import YoutubeDL
+        options = {"max_height": 480, "video_codec": "h264", "audio_codec": "aac"}
+        formats = [
+            {"format_id": "135", "height": 480, "vcodec": "avc1.4D401E", "acodec": "none", "ext": "mp4"},
+            {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a"},
+            {"format_id": "251", "vcodec": "none", "acodec": "opus", "ext": "webm"},
+        ]
+        for item in formats:
+            item["url"] = "https://fixture.invalid/" + item["format_id"]
+        with YoutubeDL({"quiet": True}) as downloader:
+            selector = downloader.build_format_selector(media_engine._format_expression("video", options))
+            for available, selected in [(formats, "135+140"), (formats[::2], "135+251")]:
+                result = list(selector({"formats": available, "has_merged_format": False, "incomplete_formats": False}))
+                self.assertEqual([item["format_id"] for item in result], [selected])
+        args = media_engine._ffmpeg_args("ffmpeg", Path("input.mp4"), Path("out.mp4"), options, "video", copy_video=True)
+        self.assertEqual(args[args.index("-c:v") + 1], "copy")
+        self.assertNotIn("-vf", args)
+        self.assertEqual(args[args.index("-c:a") + 1], "aac")
 
     def test_playlist_indices_preserve_order_and_sign_rules(self):
         self.assertEqual(media_engine.playlist_indices({"start": 4, "end": 2}), [4, 3, 2])

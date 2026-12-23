@@ -19,6 +19,90 @@ use crate::{
 
 const HEIGHTS: &[&str] = &["2160", "1440", "1080", "720", "480", "360", "240", "144"];
 
+// Teloxide 0.17 drops Video.qualities. Retain only display fields between
+// polling and authorized dispatch, never the raw update or Telegram file IDs.
+#[derive(Clone, Default)]
+pub(super) struct VideoQualities {
+    pending: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<VideoReply>>>,
+}
+
+struct VideoReply {
+    chat: ChatId,
+    command: teloxide::types::MessageId,
+    variants: Vec<String>,
+}
+
+impl VideoQualities {
+    pub(super) fn observe(&self, message: &Message, raw: &serde_json::Value) {
+        if !message.chat.is_private()
+            || !message.text().is_some_and(|text| {
+                text.trim_start()
+                    .get(..8)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("/quality"))
+            })
+            || message
+                .reply_to_message()
+                .and_then(Message::video)
+                .is_none()
+        {
+            return;
+        }
+        let Some(items) = raw
+            .pointer("/message/reply_to_message/video/qualities")
+            .and_then(serde_json::Value::as_array)
+        else {
+            return;
+        };
+        let variants = items
+            .iter()
+            .take(32)
+            .filter_map(|item| {
+                let width = item.get("width")?.as_u64()?;
+                let height = item.get("height")?.as_u64()?;
+                let codec = item.get("codec")?.as_str()?;
+                if !(1..=65535).contains(&width)
+                    || !(1..=65535).contains(&height)
+                    || codec.is_empty()
+                    || codec.len() > 32
+                    || !codec
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                {
+                    return None;
+                }
+                Some(format!("{width}x{height} {codec}"))
+            })
+            .collect();
+        if let Ok(mut pending) = self.pending.lock() {
+            if pending.len() >= 256 {
+                pending.pop_front();
+            }
+            pending.push_back(VideoReply {
+                chat: message.chat.id,
+                command: message.id,
+                variants,
+            });
+        }
+    }
+
+    pub(super) fn reply(&self, message: &Message, language: Language) -> Option<String> {
+        let original = message.reply_to_message()?.video()?;
+        let mut lines = vec![
+            translate(language, Key::QualityVideo, &[]),
+            format!("{}x{}", original.width, original.height),
+        ];
+        if let Ok(mut pending) = self.pending.lock()
+            && let Some(index) = pending
+                .iter()
+                .position(|v| v.chat == message.chat.id && v.command == message.id)
+            && let Some(record) = pending.remove(index)
+        {
+            lines.extend(record.variants);
+        }
+        Some(lines.join("\n"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Callback {
     Select(QualityChoice, Uuid, i64),

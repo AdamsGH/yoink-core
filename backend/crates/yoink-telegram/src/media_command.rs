@@ -204,6 +204,22 @@ fn parse_overrides<'a>(
             return Err(());
         }
         match token {
+            "--profile" if name == "video" && value == "compatible" => {
+                for flag in [
+                    "--video-codec",
+                    "--audio-codec",
+                    "--container",
+                    "--send-as-file",
+                ] {
+                    if !seen.insert(flag) {
+                        return Err(());
+                    }
+                }
+                overrides.video_codec = Some(VideoCodec::H264);
+                overrides.audio_codec = Some(AudioCodec::Aac);
+                overrides.container = Some(Container::Mp4);
+                overrides.send_as_file = Some(false);
+            }
             "--subtitle-language" => {
                 if name != "subs" {
                     return Err(());
@@ -735,6 +751,27 @@ mod tests {
         rejects("playlist", &[URL, "1", "2"]);
         let overlong = format!("https://example.test/{}", "x".repeat(4080));
         rejects("video", &[&overlong]);
+    }
+
+    #[test]
+    fn compatibility_profile_does_not_mix_with_conflicting_flags() {
+        let media = parsed(
+            "video",
+            &[URL, "--profile", "compatible", "--height", "480"],
+        );
+        assert_eq!(media.overrides.video_codec, Some(VideoCodec::H264));
+        assert_eq!(media.overrides.audio_codec, Some(AudioCodec::Aac));
+        assert_eq!(media.overrides.container, Some(Container::Mp4));
+        assert_eq!(media.overrides.send_as_file, Some(false));
+        rejects(
+            "video",
+            &[URL, "--container", "mkv", "--profile", "compatible"],
+        );
+        rejects(
+            "video",
+            &[URL, "--profile", "compatible", "--send-as-file", "true"],
+        );
+        rejects("audio", &[URL, "--profile", "compatible"]);
     }
 
     #[test]

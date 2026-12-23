@@ -396,6 +396,7 @@ async fn dispatcher_stats_without_downloader_preserves_trusted_tokens_and_replay
     ));
     let lifecycle = crate::TelegramHandlerLifecycle::new();
     let deps = crate::MessageDependencies {
+        qualities: Default::default(),
         downloads: None,
         upload: crate::CookieUploadDependency {
             config: None,

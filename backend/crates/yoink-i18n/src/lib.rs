@@ -136,6 +136,7 @@ define_keys! {
     CutEdit => "telegram.cut_edit";
     CutCancel => "telegram.cut_cancel";
     QualityUsage => "telegram.quality_usage";
+    QualityVideo => "telegram.quality_video";
     QualityTitle => "telegram.quality_title";
     QualityBest => "telegram.quality_best";
     QualityAudio => "telegram.quality_audio";

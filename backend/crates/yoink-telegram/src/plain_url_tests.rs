@@ -79,6 +79,9 @@ fn clips_are_durations_or_absolute_colon_times_never_playlist_selectors() {
 #[test]
 fn colon_duration_suffix_preserves_valid_absolute_ends() {
     let url = "https://youtu.be/kjomxWI0u8w?si=Xqqk3CDy7QBT4_ww&t=150";
+    let full = media(url, url);
+    assert_eq!(full.clip, None);
+    assert_eq!(full.url, url);
     for (suffix, end) in [
         ("2:30", 300.0),
         ("1:00", 210.0),

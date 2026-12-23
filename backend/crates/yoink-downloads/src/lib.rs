@@ -81,6 +81,7 @@ pub struct DeliveryPresentation {
     pub clips: Vec<yoink_domain::ClipRange>,
     pub language: String,
     pub first_unit: bool,
+    pub playlist: bool,
 }
 
 pub trait Delivery: Send + Sync {
@@ -1166,6 +1167,7 @@ impl DownloadService {
                         },
                         language: identity.language.clone(),
                         first_unit: ordinal == 0,
+                        playlist: claim.request.params().playlist().is_some(),
                     }
                 }),
                 activity_cancel.clone(),

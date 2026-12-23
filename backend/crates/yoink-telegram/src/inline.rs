@@ -471,6 +471,7 @@ mod tests {
             assert!(searches.begin(43).unwrap().1);
             let query: InlineQuery = serde_json::from_value(serde_json::json!({"id":"held-throttle", "from":{"id":43,"is_bot":false,"first_name":"Fixture"}, "query":"cats", "offset":""})).unwrap();
             let dependencies = MessageDependencies {
+                qualities: Default::default(),
                 music: None,
                 stats: None,
                 lifecycle: crate::TelegramHandlerLifecycle::new(),
@@ -606,6 +607,7 @@ mod tests {
         );
         let query: InlineQuery = serde_json::from_value(serde_json::json!({"id":"cumulative-answer", "from":{"id":43,"is_bot":false,"first_name":"Fixture"}, "query":"https://example.com/video", "offset":""})).unwrap();
         let dependencies = MessageDependencies {
+            qualities: Default::default(),
             music: None,
             stats: None,
             lifecycle: crate::TelegramHandlerLifecycle::new(),
@@ -751,6 +753,7 @@ mod tests {
                 panic!("raw help not decoded");
             };
             let dependencies = crate::MessageDependencies {
+                qualities: Default::default(),
                 music: None,
                 stats: None,
                 lifecycle: crate::TelegramHandlerLifecycle::new(),

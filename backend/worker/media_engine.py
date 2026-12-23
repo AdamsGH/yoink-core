@@ -5,6 +5,7 @@ import asyncio
 import concurrent.futures
 from contextlib import contextmanager
 import json
+import math
 import shutil
 import os
 import stat
@@ -117,11 +118,15 @@ def _format_expression(mode: str, options: dict[str, Any]) -> str:
     if mode == "image":
         return "best"
     codec_filter = {"h264": "[vcodec^=avc1]", "h265": "[vcodec^=hev]", "av1": "[vcodec^=av01]", "vp9": "[vcodec^=vp9]", "any": ""}[video]
-    return f"bestvideo{height}{codec_filter}+bestaudio/best{height}/best{height}"
+    selected = f"bestvideo{height}{codec_filter}"
+    if audio == "aac":
+        # YouTube labels native AAC as mp4a. Prefer it to transcoding Opus.
+        return f"{selected}+bestaudio[acodec^=mp4a.40]/{selected}+bestaudio[acodec^=aac]/{selected}+bestaudio/best{height}"
+    return f"{selected}+bestaudio/best{height}"
 
 
 def _ffmpeg_args(ffmpeg: str, source: Path, destination: Path, options: dict[str, Any],
-                 mode: str, clip: dict[str, float] | None = None) -> list[str]:
+                 mode: str, clip: dict[str, float] | None = None, *, copy_video: bool = False) -> list[str]:
     args = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2", "-filter_threads", "2", "-y"]
     if clip:
         args += ["-ss", str(clip["start_seconds"]), "-i", str(source),
@@ -145,8 +150,12 @@ def _ffmpeg_args(ffmpeg: str, source: Path, destination: Path, options: dict[str
         codec = {"h264": "libx264", "h265": "libx265", "av1": "libaom-av1", "vp9": "libvpx-vp9", "any": "libx264" if options.get("max_height") else "copy"}[video]
         audio = options.get("audio_codec", "best")
         audio_codec = {"best": "copy", "aac": "aac", "mp3": "libmp3lame", "opus": "libopus"}[audio]
+        if copy_video and not clip:
+            codec = "copy"
         args += ["-c:v", codec, "-c:a", audio_codec]
-        if options.get("max_height"):
+        if destination.suffix.lower() == ".mp4":
+            args += ["-movflags", "+faststart"]
+        if options.get("max_height") and codec != "copy":
             args += ["-vf", f"scale=-2:min(ih\\,{int(options['max_height'])})"]
     args.append(str(destination))
     return args
@@ -155,7 +164,7 @@ def _ffmpeg_args(ffmpeg: str, source: Path, destination: Path, options: dict[str
 def _probe(path: Path, ffprobe: str, timeout: int) -> tuple[dict[str, Any], str]:
     output = _bounded_output([
         ffprobe, "-v", "error", "-show_entries",
-        "format=format_name:stream=codec_type,codec_name,width,height", "-of", "json", str(path),
+        "format=format_name,duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation", "-of", "json", str(path),
     ], timeout)
     try:
         info = json.loads(output)
@@ -166,6 +175,55 @@ def _probe(path: Path, ffprobe: str, timeout: int) -> tuple[dict[str, Any], str]
     if not streams:
         raise MediaFailure("invalid_media")
     return info, fmt
+
+
+def _fast_start(path: Path, size: int) -> bool:
+    # Inspect top-level boxes only. Never scan media payloads for a moov string.
+    with path.open("rb") as source:
+        offset = 0
+        movie = False
+        for _ in range(128):
+            source.seek(offset)
+            header = source.read(8)
+            if len(header) != 8:
+                return False
+            length = int.from_bytes(header[:4], "big")
+            minimum = 8
+            if length == 1:
+                length = int.from_bytes(source.read(8), "big")
+                minimum = 16
+            elif length == 0:
+                length = size - offset
+            if length < minimum or length > size - offset:
+                return False
+            if header[4:] == b"mdat":
+                return movie and length > minimum
+            if header[4:] == b"moov":
+                movie = length > minimum
+            offset += length
+    return False
+
+
+def video_presentation(path: Path, size: int, info: dict[str, Any]) -> dict[str, Any] | None:
+    fmt = info.get("format", {})
+    if "mp4" not in fmt.get("format_name", "").split(","):
+        return None
+    track = next((s for s in info["streams"] if s.get("codec_type") == "video"), None)
+    if not track:
+        return None
+    width, height = track.get("width"), track.get("height")
+    if not all(type(v) is int and 0 < v <= 16384 for v in (width, height)):
+        return None
+    if any(s.get("rotation", 0) % 180 == 90 for s in track.get("side_data_list", [])):
+        width, height = height, width
+    try:
+        duration = math.ceil(float(fmt.get("duration", 0)))
+        if not 0 < duration <= 0x7FFFFFFF:
+            return None
+        return {"width": width, "height": height, "duration": duration,
+                "streaming": _fast_start(path, size)}
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 def _media_type(info: dict[str, Any], format_name: str) -> str:
@@ -196,11 +254,11 @@ def _already_compatible(info: dict[str, Any], format_name: str, options: dict[st
     requested_audio = options.get("audio_codec", "best")
     video_codecs = {"h264": {"h264"}, "h265": {"hevc"}, "av1": {"av1"}, "vp9": {"vp9"}}
     audio_codecs = {"aac": {"aac"}, "mp3": {"mp3"}, "opus": {"opus"}}
-    if video is None or audio is None:
+    if video is None:
         return False
     if requested_video != "any" and video.get("codec_name") not in video_codecs.get(requested_video, set()):
         return False
-    if requested_audio != "best" and audio.get("codec_name") not in audio_codecs.get(requested_audio, set()):
+    if requested_audio != "best" and (audio is None or audio.get("codec_name") not in audio_codecs.get(requested_audio, set())):
         return False
     maximum = options.get("max_height")
     return not maximum or int(video.get("height", 0)) <= int(maximum)
@@ -569,17 +627,19 @@ def download_media(request: dict[str, Any], settings: Any,
                         raise MediaFailure("resource_limit")
         else:
             for index, source in enumerate(sources, start=1):
+                copy_video = False
                 if mode != "audio" and not clips:
                     info, format_name = _probe(source, ffprobe, timeout)
                     if (gallery and _media_type(info, format_name).startswith("image/")) or _already_compatible(info, format_name, options):
                         produced.append(source)
                         continue
+                    copy_video = _already_compatible(info, format_name, {**options, "audio_codec": "best"})
                 if mode == "audio":
                     ext = {"best": "m4a", "aac": "m4a", "mp3": "mp3", "opus": "opus"}[options.get("audio_codec", "best")]
                     target = workspace / f"media-{index:03d}.{ext}"
                 else:
                     target = workspace / f"media-{index:03d}.{options.get('container', 'mp4')}"
-                _bounded_output(_ffmpeg_args(ffmpeg, source, target, options, mode), timeout, 64 * 1024)
+                _bounded_output(_ffmpeg_args(ffmpeg, source, target, options, mode, copy_video=copy_video), timeout, 64 * 1024)
                 produced.append(target)
         # Remove download intermediates from artifact eligibility, not user workspace.
         for path in sources:
@@ -603,6 +663,8 @@ def download_media(request: dict[str, Any], settings: Any,
                 probed, format_name = _probe(path, ffprobe, timeout)
                 media_type = _media_type(probed, format_name)
             artifact = {"path": path.name, "size_bytes": size, "media_type": media_type, "metadata": metadata.finish()}
+            if media_type == "video/mp4" and (video := video_presentation(path, size, probed)):
+                artifact["video"] = video
             if options.get("media_info", False) and len(produced) == 1 and path.suffix.lower() != ".zip":
                 artifact["media_info"] = local_media_info(probed, size)
             result.append(artifact)

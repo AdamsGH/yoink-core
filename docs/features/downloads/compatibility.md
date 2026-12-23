@@ -43,11 +43,15 @@ A visible Telegram URL entity can follow the video path. Hidden text-link target
 
 In groups, the URL must reply to this bot or originate through its inline mode. Normal group/topic authorization still applies.
 
-Supported timestamp suffixes can open or complete a private clip workflow. Active clip input takes precedence. Use `/cancel` before starting an unrelated implicit download.
+For a single YouTube video, a link with `?t=1m30s` or `?start=90` requests the full video with playback starting at 90 seconds. Append an end or duration to request a clip instead. Other supported timestamp links can open the private clip dialog. Active clip input takes precedence. Use `/cancel` before starting an unrelated implicit download.
+
+Yoink sends the YouTube cover for individual videos without spoilers. Telegram clients decide how to display the cover and playback position. For new MP4 uploads, Yoink supplies dimensions and duration when available. It advertises streaming only when the movie metadata precedes the media data.
 
 Music domains remain reserved for Music. An inline result does not bypass destination checks.
 
 ## Per-download quality choice
+
+In a private chat, reply to a Telegram video with `/quality` to see its dimensions and any alternative resolutions and codecs that Telegram reports. This does not change your pending download. Without a video reply, `/quality` resumes the pending choice.
 
 A saved quality of `ask` opens a durable private chooser for a ready video request. Explicit height overrides avoid the prompt.
 
@@ -60,6 +64,8 @@ Groups and direct HTTP admission require concrete quality rather than an interac
 ## Saved settings and overrides
 
 Saved video preferences apply height, codec, container, and file delivery. Audio uses its audio preference and ignores video-only fields.
+
+Use `/video URL --profile compatible` to request an MP4 video with H.264 and AAC without changing saved preferences. You can add `--height`. Do not combine this profile with codec, container, or file delivery flags.
 
 Image requests use gallery ZIP and file-delivery preferences. Subtitle requests use subtitle language and automatic-track selection.
 

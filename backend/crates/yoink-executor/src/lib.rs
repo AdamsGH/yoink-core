@@ -81,6 +81,7 @@ mod formats_report_tests {
         std::fs::write(temp.path().join("formats.txt"), bytes.as_bytes()).unwrap();
         let descriptor = yoink_worker_protocol::ArtifactDescriptor {
             media_info: None,
+            video: None,
             metadata: None,
             path: yoink_worker_protocol::ArtifactPath::parse("formats.txt").unwrap(),
             size_bytes: bytes.len() as u64,
@@ -129,6 +130,7 @@ pub struct ValidatedArtifact {
     pub size_bytes: u64,
     pub metadata: Option<yoink_domain::ContentMetadata>,
     pub media_info: Option<yoink_worker_protocol::MediaInfoReport>,
+    pub video: Option<yoink_worker_protocol::VideoPresentation>,
 }
 
 impl ValidatedArtifact {
@@ -1138,6 +1140,7 @@ fn load_artifact_kind(
             size_bytes: descriptor.size_bytes,
             metadata: None,
             media_info: None,
+            video: None,
         });
     }
     if formats_report {
@@ -1165,6 +1168,7 @@ fn load_artifact_kind(
             size_bytes: descriptor.size_bytes,
             metadata: descriptor.metadata.clone(),
             media_info: None,
+            video: None,
         });
     }
     let mut header = [0u8; MAX_SNIFF_BYTES];
@@ -1273,6 +1277,7 @@ fn load_artifact_kind(
         size_bytes: descriptor.size_bytes,
         metadata: descriptor.metadata.clone(),
         media_info: descriptor.media_info.clone(),
+        video: descriptor.video,
     })
 }
 
@@ -1497,6 +1502,7 @@ mod tests {
             std::fs::write(temp.path().join(&name), bytes.as_bytes()).unwrap();
             let descriptor = yoink_worker_protocol::ArtifactDescriptor {
                 media_info: None,
+                video: None,
                 metadata: None,
                 path: yoink_worker_protocol::ArtifactPath::parse(&name).unwrap(),
                 size_bytes: bytes.len() as u64,
@@ -1545,6 +1551,7 @@ mod tests {
             std::fs::write(temp.path().join(name), bytes).unwrap();
             let descriptor = yoink_worker_protocol::ArtifactDescriptor {
                 media_info: None,
+                video: None,
                 metadata: None,
                 path: yoink_worker_protocol::ArtifactPath::parse(name).unwrap(),
                 size_bytes: bytes.len() as u64,
@@ -1564,6 +1571,7 @@ mod tests {
     fn artifact_debug_does_not_include_payload() {
         let artifact = ValidatedArtifact {
             media_info: None,
+            video: None,
             metadata: None,
             file: File::open("/dev/null").unwrap(),
             filename: "media.mp4".into(),
@@ -2204,6 +2212,7 @@ mod tests {
         drop(source);
         let descriptor = yoink_worker_protocol::ArtifactDescriptor {
             media_info: None,
+            video: None,
             metadata: None,
             path: yoink_worker_protocol::ArtifactPath::parse("large.mp4").unwrap(),
             size_bytes: 1024 * 1024 * 1024,
@@ -2440,6 +2449,7 @@ mod direct_links_artifact_tests {
             media_type: "application/json".into(),
             metadata: None,
             media_info: None,
+            video: None,
         };
         let a = load_artifact_kind(temp.path(), &descriptor, 4096, false, true).unwrap();
         assert_eq!(a.filename, "links.json");

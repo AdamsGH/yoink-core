@@ -82,6 +82,14 @@ pub(super) fn parse(message: &Message, bot_id: u64) -> Option<Result<Action, ()>
         let range = match times.as_slice() {
             [] => {
                 return Ok(Some(match start_hint {
+                    Some(_)
+                        if yoink_worker_protocol::HttpSourceUrl::parse(source)
+                            .ok()
+                            .and_then(|url| yoink_worker_protocol::full_content_video_id(&url))
+                            .is_some() =>
+                    {
+                        Action::Download(media)
+                    }
                     Some(start) if message.chat.is_private() => Action::AskEnd { media, start },
                     Some(_) => return Err(()), // Interactive drafts are private-only.
                     None => Action::Download(media),

@@ -472,6 +472,8 @@ impl<'de> Deserialize<'de> for ArtifactPath {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactDescriptor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoPresentation>,
     pub path: ArtifactPath,
     pub size_bytes: u64,
     /// Bounded prose only; Rust owns classification and authorization.
@@ -483,8 +485,25 @@ pub struct ArtifactDescriptor {
     pub media_type: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoPresentation {
+    pub width: u16,
+    pub height: u16,
+    pub duration: u32,
+    pub streaming: bool,
+}
+
 impl ArtifactDescriptor {
     fn validate(&self) -> Result<(), ProtocolError> {
+        if self.video.is_some_and(|video| {
+            self.media_type != "video/mp4"
+                || !(1..=16384).contains(&video.width)
+                || !(1..=16384).contains(&video.height)
+                || !(1..=i32::MAX as u32).contains(&video.duration)
+        }) {
+            return Err(ProtocolError::InvalidEvent);
+        }
         if self
             .media_info
             .as_ref()
@@ -698,9 +717,44 @@ fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, ProtocolError> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn video_fields_are_optional_and_bounded_to_mp4() {
+        let mut descriptor: ArtifactDescriptor = serde_json::from_str(
+            r#"{"path":"video.mp4","size_bytes":10,"media_type":"video/mp4"}"#,
+        )
+        .unwrap();
+        assert_eq!(descriptor.video, None);
+        let video = VideoPresentation {
+            width: 854,
+            height: 480,
+            duration: 2461,
+            streaming: true,
+        };
+        descriptor.video = Some(video);
+        assert!(descriptor.validate().is_ok());
+        for invalid in [
+            VideoPresentation { width: 0, ..video },
+            VideoPresentation {
+                height: 16385,
+                ..video
+            },
+            VideoPresentation {
+                duration: u32::MAX,
+                ..video
+            },
+        ] {
+            descriptor.video = Some(invalid);
+            assert!(descriptor.validate().is_err());
+        }
+        descriptor.video = Some(video);
+        descriptor.media_type = "image/jpeg".into();
+        assert!(descriptor.validate().is_err());
+    }
+
+    #[test]
     fn nsfw_source_metadata_bounds_and_no_worker_classification_field() {
         let mut descriptor = ArtifactDescriptor {
             media_info: None,
+            video: None,
             path: ArtifactPath::parse("media.mp4").unwrap(),
             size_bytes: 1,
             media_type: "video/mp4".into(),
@@ -746,6 +800,7 @@ mod tests {
         let source = event(WorkerEventKind::Completed {
             artifacts: vec![ArtifactDescriptor {
                 media_info: None,
+                video: None,
                 metadata: None,
                 path: ArtifactPath::parse("media/audio.m4a").unwrap(),
                 size_bytes: 42,
@@ -1043,6 +1098,7 @@ mod tests {
         let complete = WorkerEventKind::Completed {
             artifacts: vec![ArtifactDescriptor {
                 media_info: None,
+                video: None,
                 metadata: None,
                 path: ArtifactPath::parse("result.bin").unwrap(),
                 size_bytes: 1,

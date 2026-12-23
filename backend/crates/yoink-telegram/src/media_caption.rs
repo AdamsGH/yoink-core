@@ -151,6 +151,7 @@ mod tests {
             clips: vec![],
             language: "en".into(),
             first_unit: true,
+            playlist: false,
         }
     }
 
