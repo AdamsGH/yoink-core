@@ -30,6 +30,13 @@ pub fn media_cache_key(request: &DownloadRequest) -> Result<MediaCacheKey, Store
         .ok_or(StoreError::InvalidStoredData)?;
     object.remove("preference_overrides");
     object.remove("force_nsfw");
+    // Reusing a Telegram file_id cannot retrofit streaming on older uploads.
+    if request.media_mode() == yoink_domain::MediaMode::Video
+        && request.params().container() == yoink_domain::Container::Mp4
+        && !request.params().send_as_file()
+    {
+        object.insert("telegram_streaming".into(), serde_json::Value::Bool(true));
+    }
     // A local diagnostic preference does not change media bytes or invalidate
     // pre-existing v1 cache identities. Cached file IDs have no local probe report.
     if let Some(params) = object

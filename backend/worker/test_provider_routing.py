@@ -10,6 +10,28 @@ from failures import MediaFailure
 
 
 class ProviderRoutingTests(unittest.TestCase):
+    def test_only_first_youtube_video_cdn_rejection_refreshes_the_extraction(self):
+        import io
+        import network_guard
+        from yt_dlp.networking import Response
+        from yt_dlp.networking.exceptions import HTTPError
+        from yt_dlp.utils import DownloadError
+
+        request = {"attempt": 1, "source_url": "https://youtu.be/abcdefghijk", "task": {"media_mode": "video"}}
+        baseline = network_guard.guard_failure_count()
+        def refresh(url, req=request, guard=baseline):
+            cause = HTTPError(Response(io.BytesIO(), url, {}, status=403))
+            exc = DownloadError("unable to download video data", (type(cause), cause, None))
+            return engine._refresh_youtube_stream(req, exc, engine._classified_provider_failure(exc, guard))
+
+        cdn = "https://rr1.googlevideo.com/videoplayback?expire=123"
+        self.assertTrue(refresh(cdn))
+        self.assertFalse(refresh(cdn, {**request, "attempt": 2}))
+        self.assertFalse(refresh(cdn, {**request, "source_url": "https://example.test/"}))
+        self.assertFalse(refresh(cdn, guard=baseline - 1))
+        self.assertFalse(refresh("https://www.youtube.com/watch?v=abcdefghijk"))
+        self.assertFalse(refresh("https://rr1.googlevideo.com.example.test/videoplayback"))
+
     def test_failure_policy(self):
         for kind in ('unsupported_source', 'source_unavailable', 'rate_limited', 'invalid_media'):
             self.assertFalse(engine.provider_fallback_allowed(MediaFailure(kind)))

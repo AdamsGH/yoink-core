@@ -580,7 +580,11 @@ def download_media(request: dict[str, Any], settings: Any,
                     # Metadata/quota/progress callbacks are local enforcement, not providers.
                     raise
                 except Exception as exc:
-                    raise _classified_provider_failure(exc, guard_baseline) from exc
+                    failure = _classified_provider_failure(exc, guard_baseline)
+                    if _refresh_youtube_stream(request, exc, failure):
+                        # The next queue attempt extracts fresh signed URLs in a clean workspace.
+                        raise MediaFailure("source_unavailable") from exc
+                    raise failure from exc
                 if return_code:
                     # No structured provider error survived: do not infer provider authority.
                     raise MediaFailure("source_unavailable")
@@ -738,6 +742,22 @@ def _local_callback(callback):
         except Exception as exc:
             raise MediaFailure(classify_error(exc)) from exc
     return guarded
+
+
+def _refresh_youtube_stream(request, exc, failure):
+    from urllib.parse import urlsplit
+    from yt_dlp.networking.exceptions import HTTPError
+    if (failure.failure_class != "source_blocked" or failure.fallback_forbidden
+            or request.get("attempt") != 1 or request["task"].get("media_mode") != "video"
+            or urlsplit(request["source_url"]).hostname not in (
+                "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")):
+        return False
+    for cause in exception_chain(exc):
+        if isinstance(cause, HTTPError) and cause.status == 403:
+            response = urlsplit(cause.response.url)
+            return (response.scheme == "https" and (response.hostname or "").endswith(".googlevideo.com")
+                    and response.path == "/videoplayback")
+    return False
 
 
 def _classified_provider_failure(exc, guard_baseline):
