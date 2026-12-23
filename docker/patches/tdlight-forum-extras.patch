@@ -355,8 +355,8 @@ index 91c33e6..3f0f114 100644
 +  check_chat(chat_id, AccessRights::Read, std::move(query),
 +             [this, query_string = std::move(query_string), offset_date, offset_message_id, offset_forum_topic_id,
 +              limit](int64 chat_id, PromisedQueryPtr query) {
-+               send_request(make_object<td_api::getForumTopics>(chat_id, query_string, offset_date, offset_message_id,
-+                                                                 offset_forum_topic_id, limit),
++               send_request(make_object<td_api::getForumTopics>(chat_id, query_string, 0, false, false, offset_date,
++                                                                 offset_message_id, offset_forum_topic_id, limit),
 +                            td::make_unique<TdOnGetForumTopicsCallback>(std::move(query)));
 +             });
 +  return td::Status::OK();

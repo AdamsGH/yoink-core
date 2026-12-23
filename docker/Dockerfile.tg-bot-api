@@ -6,22 +6,26 @@ RUN apk add --no-cache \
 
 WORKDIR /src
 
-# Verified upstream revision for the repository-owned patches below.
-ARG TDLIGHT_COMMIT=4b08ca4ea328b5503bbe5989944867b57af0a722
+# TDLight has no 10.5 tag. Select the reviewed master snapshot, not a moving HEAD.
+ARG TDLIGHT_SNAPSHOT=2026-11-29T17:16:04Z
 ARG BUILD_JOBS=1
 
 # Fetch the pinned source and initialize submodules in one cacheable layer.
 RUN git init . \
  && git remote add origin https://github.com/tdlight-team/tdlight-telegram-bot-api.git \
- && git fetch --depth=1 origin "${TDLIGHT_COMMIT}" \
- && git checkout --detach FETCH_HEAD \
+ && git fetch --no-tags origin master \
+ && git checkout --detach "$(git rev-list -1 --first-parent --before="${TDLIGHT_SNAPSHOT}" FETCH_HEAD)" \
+ && test "$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)" = "${TDLIGHT_SNAPSHOT}" \
+ && grep -q '^project(TelegramBotApi VERSION 10\.5 ' CMakeLists.txt \
  && git submodule update --init --recursive --depth=1
 
 # Patch in a separate layer so source clone is cached
 COPY docker/patches/tdlight-forum-extras.patch /tmp/
 COPY docker/patches/tdlight-proxy-before-auth.patch /tmp/
+COPY docker/patches/tdlight-user-get-me.patch /tmp/
 RUN patch -p1 < /tmp/tdlight-forum-extras.patch \
- && patch -p1 < /tmp/tdlight-proxy-before-auth.patch
+ && patch -p1 < /tmp/tdlight-proxy-before-auth.patch \
+ && patch -p1 < /tmp/tdlight-user-get-me.patch
 
 # Configure + build + strip in one layer to avoid intermediate bloat
 RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
