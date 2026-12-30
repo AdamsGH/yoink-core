@@ -135,28 +135,86 @@ async fn revision(conn: &turso::Connection) -> Result<i64, Error> {
             .try_get(0)?,
     )
 }
-async fn message_keys(
+fn message_source(endpoint: &str) -> String {
+    let bodies = matches!(
+        endpoint,
+        "words"
+            | "command-words"
+            | "mention-stats"
+            | "command-mentions"
+            | "random"
+            | "command-random"
+            | "avg-message-length"
+    );
+    let body_columns = if bodies {
+        "m.text,m.caption"
+    } else {
+        "NULL AS text,NULL AS caption"
+    };
+    let title_column = if endpoint == "title-history" {
+        "m.new_chat_title,coalesce(n.username,u.username) AS title_username"
+    } else {
+        "NULL AS new_chat_title,NULL AS title_username"
+    };
+    let reply_columns = if endpoint == "response-time" {
+        "o.date AS original_date,o.from_user AS original_user"
+    } else {
+        "NULL AS original_date,NULL AS original_user"
+    };
+    let join = if endpoint == "response-time" {
+        "LEFT JOIN stats_messages o ON o.chat_id=m.chat_id AND o.message_id=m.reply_to_message"
+    } else if endpoint == "title-history" {
+        "LEFT JOIN stats_user_latest_name n ON n.user_id=m.from_user LEFT JOIN users u ON u.id=m.from_user"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT m.id,m.message_id,m.date,m.from_user,m.msg_type,{body_columns},{title_column},{reply_columns} FROM stats_messages m {join}"
+    )
+}
+
+// Seek by (chat, date, id). Handle equal timestamps separately so both queries
+// start at an index bound, even for long histories and empty/sparse filters.
+async fn message_batch(
     conn: &turso::Connection,
+    source: &str,
     chat: i64,
     start: Option<i64>,
     end: Option<i64>,
     cursor: Option<(i64, i64)>,
 ) -> Result<Vec<Row>, Error> {
-    // Bound candidate keys before sparse SQL filters, so empty matches cannot lock-scan the entire chat.
     let upper = end.map(|d| d - 1).unwrap_or(i64::MAX);
-    let mut keys = if let Some((date, id)) = cursor {
-        query("SELECT date,id,from_user FROM stats_messages WHERE chat_id=? AND date=? AND id>? ORDER BY id LIMIT ?").bind(chat).bind(date).bind(id).bind(BATCH).fetch_all(conn).await?
+    let mut rows = if let Some((date, id)) = cursor {
+        query(&format!(
+            "{source} WHERE m.chat_id=? AND m.date=? AND m.id>? ORDER BY m.id LIMIT ?"
+        ))
+        .bind(chat)
+        .bind(date)
+        .bind(id)
+        .bind(BATCH)
+        .fetch_all(conn)
+        .await?
     } else {
         Vec::new()
     };
-    if keys.len() < BATCH as usize {
+    if rows.len() < BATCH as usize {
         let lower = cursor
             .map(|(d, _)| d.checked_add(1).ok_or(Error::Database))
             .transpose()?
             .unwrap_or(start.unwrap_or(i64::MIN));
-        keys.extend(query("SELECT date,id,from_user FROM stats_messages WHERE chat_id=? AND date>=? AND date<=? ORDER BY date,id LIMIT ?").bind(chat).bind(lower).bind(upper).bind(BATCH-keys.len() as i64).fetch_all(conn).await?);
+        rows.extend(query(&format!("{source} WHERE m.chat_id=? AND m.date>=? AND m.date<=? ORDER BY m.date,m.id LIMIT ?"))
+            .bind(chat).bind(lower).bind(upper).bind(BATCH-rows.len() as i64).fetch_all(conn).await?);
     }
-    Ok(keys)
+    Ok(rows)
+}
+
+fn indexed_batch_sql(source: &str, len: usize) -> String {
+    // A bare chat_id predicate makes Turso scan the chat's date index for
+    // every IN list. Keep the scope check, but seek by primary key instead.
+    let placeholders = vec!["?"; len].join(",");
+    format!(
+        "{source} WHERE m.id IN ({placeholders}) AND CAST(m.chat_id AS INTEGER)=? ORDER BY m.date,m.id"
+    )
 }
 
 pub(crate) async fn aggregate(
@@ -317,6 +375,7 @@ pub(crate) async fn aggregate(
     }
     .split_whitespace()
     .collect::<BTreeSet<_>>();
+    let source = message_source(endpoint);
     let mut cursor = None;
     loop {
         let (rows, finished) = {
@@ -334,69 +393,24 @@ pub(crate) async fn aggregate(
             if revision(&conn).await? != fence {
                 return Err(Error::Unavailable);
             }
-            let ids: Vec<i64> = if let Some(chunks) = &mut indexed {
+            if let Some(chunks) = &mut indexed {
                 let Some(chunk) = chunks.next() else { break };
-                chunk.iter().map(|&(_, id)| id).collect()
+                let sql = indexed_batch_sql(&source, chunk.len());
+                let mut request = query(&sql);
+                for &(_, id) in chunk {
+                    request = request.bind(id);
+                }
+                (
+                    request.bind(p.chat_id).fetch_all(&*conn).await?,
+                    chunks.len() == 0,
+                )
             } else {
-                let keys = message_keys(&conn, p.chat_id, start, end, cursor).await?;
-                let Some(last) = keys.last() else { break };
+                let rows = message_batch(&conn, &source, p.chat_id, start, end, cursor).await?;
+                let Some(last) = rows.last() else { break };
                 cursor = Some((last.try_get("date")?, last.try_get("id")?));
-                keys.iter()
-                    .map(|key| key.try_get("id"))
-                    .collect::<Result<_, _>>()?
-            };
-            let finished = ids.len() < BATCH as usize;
-            let bodies = matches!(
-                endpoint,
-                "words"
-                    | "command-words"
-                    | "mention-stats"
-                    | "command-mentions"
-                    | "random"
-                    | "command-random"
-                    | "avg-message-length"
-            );
-            let body_columns = if bodies {
-                "m.text,m.caption"
-            } else {
-                "NULL AS text,NULL AS caption"
-            };
-            let title_column = if endpoint == "title-history" {
-                "m.new_chat_title,coalesce(n.username,u.username) AS title_username"
-            } else {
-                "NULL AS new_chat_title,NULL AS title_username"
-            };
-            let reply_columns = if endpoint == "response-time" {
-                "o.date AS original_date,o.from_user AS original_user"
-            } else {
-                "NULL AS original_date,NULL AS original_user"
-            };
-            let join = if endpoint == "response-time" {
-                "LEFT JOIN stats_messages o ON o.chat_id=m.chat_id AND o.message_id=m.reply_to_message"
-            } else if endpoint == "title-history" {
-                "LEFT JOIN stats_user_latest_name n ON n.user_id=m.from_user LEFT JOIN users u ON u.id=m.from_user"
-            } else {
-                ""
-            };
-            let placeholders = vec!["?"; ids.len()].join(",");
-            let sql = format!(
-                "SELECT m.message_id,m.date,m.from_user,m.msg_type,{body_columns},{title_column},{reply_columns} FROM stats_messages m {join} WHERE m.id IN ({placeholders}) AND m.chat_id=? AND (? IS NULL OR m.from_user=?) AND (? IS NULL OR m.msg_type=?) ORDER BY m.date,m.id"
-            );
-            let mut request = query(&sql);
-            for id in ids {
-                request = request.bind(id);
+                let finished = rows.len() < BATCH as usize;
+                (rows, finished)
             }
-            (
-                request
-                    .bind(p.chat_id)
-                    .bind(source_user)
-                    .bind(source_user)
-                    .bind(p.msg_type.clone())
-                    .bind(p.msg_type.clone())
-                    .fetch_all(&*conn)
-                    .await?,
-                finished,
-            )
         };
         for r in rows {
             let text = r.try_get::<Option<String>, _>("text")?;
@@ -405,6 +419,15 @@ pub(crate) async fn aggregate(
             let d = date(timestamp)?;
             let uid = r.try_get::<Option<i64>, _>("from_user")?;
             let kind = r.try_get::<String, _>("msg_type")?;
+            // Apply sparse filters after advancing the bounded cursor, so a
+            // no-match query still releases the connection between batches.
+            if source_user.is_some() && uid != source_user
+                || p.msg_type
+                    .as_ref()
+                    .is_some_and(|expected| expected != &kind)
+            {
+                continue;
+            }
             total += 1;
             first = Some(first.map_or(timestamp, |a: i64| a.min(timestamp)));
             last = Some(last.map_or(timestamp, |a: i64| a.max(timestamp)));
@@ -823,7 +846,15 @@ async fn members(
             if revision(&conn).await? != fence {
                 return Err(Error::Unavailable);
             }
-            message_keys(&conn, p.chat_id, None, None, message_cursor).await?
+            message_batch(
+                &conn,
+                "SELECT m.date,m.id,m.from_user FROM stats_messages m",
+                p.chat_id,
+                None,
+                None,
+                message_cursor,
+            )
+            .await?
         };
         let done = keys.len() < BATCH as usize;
         for key in keys {
@@ -919,6 +950,44 @@ async fn members(
 #[cfg(test)]
 mod tests {
     use super::Delays;
+    #[tokio::test]
+    async fn indexed_batches_seek_row_ids_instead_of_scanning_the_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let store = yoink_storage::Store::open(
+            &dir.path().join("stats.db"),
+            true,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        store.migrate().await.unwrap();
+        let sql = super::indexed_batch_sql(&super::message_source("overview"), 3);
+        let plan = yoink_db::query(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .bind(1_i64)
+            .bind(2_i64)
+            .bind(3_i64)
+            .bind(-100_i64)
+            .fetch_all(store.database())
+            .await
+            .unwrap();
+        let steps: Vec<_> = plan
+            .iter()
+            .map(|row| row.try_get::<String, _>(3).unwrap())
+            .collect();
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.contains("SEARCH m USING INTEGER PRIMARY KEY")),
+            "{steps:?}"
+        );
+        store.close().await.unwrap();
+    }
+
     #[test]
     fn second_bins_preserve_formatted_continuous_medians_and_rounded_averages() {
         for (values, expected) in [

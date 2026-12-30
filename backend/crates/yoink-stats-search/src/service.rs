@@ -235,16 +235,18 @@ impl SearchService {
         if rebuild {
             self.blocking(|index| index.reset()).await?;
         }
-        let mut cursor: Option<i64> = None;
+        // A nullable OR predicate rescans preceding rows on every batch.
+        // An inclusive seek also covers negative IDs and the first signed ID.
+        let mut cursor = Some(i64::MIN);
         let mut documents = 0;
-        loop {
+        while let Some(lower) = cursor {
             let sql = if rebuild {
                 include_str!("../sql/rebuild_batch.sql")
             } else {
                 include_str!("../sql/dirty_batch.sql")
             };
             let rows = query(sql)
-                .bind(cursor)
+                .bind(lower)
                 .bind(256_i64)
                 .fetch_all(&**tx)
                 .await
@@ -258,7 +260,7 @@ impl SearchService {
                 let present: Option<i64> = row.try_get("id").map_err(|_| SearchError::Database)?;
                 let message = present.map(|_| source::decode_message(&row)).transpose()?;
                 changes.push((id, message));
-                cursor = Some(id);
+                cursor = id.checked_add(1);
                 documents += 1;
             }
             self.blocking(move |index| {
