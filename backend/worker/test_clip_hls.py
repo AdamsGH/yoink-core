@@ -44,12 +44,19 @@ class ClipHlsTests(unittest.TestCase):
         commands = []
         def read(downloader, url, headers, maximum):
             urls.append(url)
+            if '/audio/' in url:
+                manifest_audio = manifest.replace(b'#EXTINF:6,', b'#EXTINF:5,', 1)
+                return (manifest_audio if url.endswith('.m3u8') else b'fragment'), url
             return (manifest if url.endswith('.m3u8') else b'fragment'), url
         def run(command, timeout, maximum):
             commands.append(command)
             inputs = [Path(command[i + 1]) for i, value in enumerate(command) if value == '-i']
             self.assertEqual([p.read_bytes() for p in inputs], [b'fragmentfragment'] * 2)
-            self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == '-ss'], ['1.0', '1.0'])
+            self.assertEqual(command[command.index('-itsoffset') + 1], '-1.0')
+            self.assertEqual(command.count('-ss'), 1)
+            self.assertEqual(command[command.index('-ss') + 1], '1.0')
+            self.assertLess(command.index(str(inputs[1])), command.index('-ss'))
+            self.assertEqual(command[command.index('-preset') + 1], 'veryfast')
             self.assertEqual(command[command.index('-t') + 1], '6.0')
             self.assertTrue(all(p.is_absolute() and p.parent == Path(command[-1]).parent for p in inputs))
             Path(command[-1]).write_bytes(b'output')

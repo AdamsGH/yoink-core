@@ -85,12 +85,12 @@ def download(info, clips, workspace: Path, dl, options, mode, maximum, total_max
                      if mode == 'audio' else options.get('container', 'mp4'))
         output = workspace / f'source-range-{index:03d}.{extension}'
         local_clip = {'start_seconds': offsets[0], 'end_seconds': offsets[0] + clip['end_seconds'] - clip['start_seconds']}
-        command = args_for(ffmpeg, inputs[0], output, options, mode, local_clip)
+        command = args_for(ffmpeg, inputs[0], output, options, mode, local_clip, hls_range=True)
         if len(inputs) == 2:
-            insertion = command.index('-t')
-            command[insertion:insertion] = ['-ss', str(offsets[1]), '-i', str(inputs[1]), '-map', '0:v:0', '-map', '1:a:0']
-        elif len(inputs) != 1:
-            raise MediaFailure('unsupported_source')
+            # Align the audio segment origin to the video timeline before the common cut.
+            insertion = command.index('-ss')
+            command[insertion:insertion] = ['-itsoffset', str(offsets[0] - offsets[1]), '-i', str(inputs[1]),
+                                             '-map', '0:v:0', '-map', '1:a:0']
         run(command, timeout, 64 * 1024)
         if output.stat().st_size > maximum:
             raise MediaFailure('resource_limit')

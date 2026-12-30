@@ -126,9 +126,14 @@ def _format_expression(mode: str, options: dict[str, Any]) -> str:
 
 
 def _ffmpeg_args(ffmpeg: str, source: Path, destination: Path, options: dict[str, Any],
-                 mode: str, clip: dict[str, float] | None = None, *, copy_video: bool = False) -> list[str]:
+                 mode: str, clip: dict[str, float] | None = None, *, copy_video: bool = False,
+                 hls_range: bool = False) -> list[str]:
     args = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2", "-filter_threads", "2", "-y"]
-    if clip:
+    if clip and hls_range:
+        # Decode the short local prefix. Seeking inside TS can skip to the next keyframe.
+        args += ["-i", str(source), "-ss", str(clip["start_seconds"]),
+                 "-t", str(clip["end_seconds"] - clip["start_seconds"])]
+    elif clip:
         args += ["-ss", str(clip["start_seconds"]), "-i", str(source),
                  "-t", str(clip["end_seconds"] - clip["start_seconds"])]
     else:
@@ -152,7 +157,12 @@ def _ffmpeg_args(ffmpeg: str, source: Path, destination: Path, options: dict[str
         audio_codec = {"best": "copy", "aac": "aac", "mp3": "libmp3lame", "opus": "libopus"}[audio]
         if copy_video and not clip:
             codec = "copy"
+        if clip and codec == "copy":
+            # An arbitrary cut needs a new keyframe even when any codec is acceptable.
+            codec = "libvpx-vp9" if destination.suffix.lower() == ".webm" else "libx264"
         args += ["-c:v", codec, "-c:a", audio_codec]
+        if clip and codec == "libx264":
+            args += ["-preset", "veryfast"]
         if destination.suffix.lower() == ".mp4":
             args += ["-movflags", "+faststart"]
         if options.get("max_height") and codec != "copy":
