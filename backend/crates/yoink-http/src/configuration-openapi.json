@@ -223,6 +223,13 @@
             "type": "integer"
           },
           "skipped": {
+            "description": "Total skipped records: duplicates plus unsupported.",
+            "type": "integer"
+          },
+          "duplicates": {
+            "type": "integer"
+          },
+          "unsupported": {
             "type": "integer"
           },
           "events": {
@@ -258,6 +265,8 @@
           "status",
           "inserted",
           "skipped",
+          "duplicates",
+          "unsupported",
           "events",
           "processed",
           "total",

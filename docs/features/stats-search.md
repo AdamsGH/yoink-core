@@ -31,7 +31,7 @@ These are approved behavior changes, not compatibility fixes. The shared corpus 
 
 Native migration V3 adds search state and a dirty-message queue. Ordinary insert, update and delete triggers on `stats_messages` record pending work in the same transaction as the source change. Updates to text, caption and filter fields all invalidate the indexed document. Deletions leave tombstones. Existing messages are queued when V3 is applied, including databases created before search support.
 
-The search service refreshes the index before returning results. Source reads, index refresh and result hydration share a serialized database snapshot. Tantivy work runs outside Tokio's async executor threads. Index commit and reader reload precede acknowledgement of the dirty queue. If acknowledgement fails, replay remains idempotent. A source rollback cannot publish a new message to the index.
+The search service refreshes the index before returning results. Paged searches refresh and hydrate results in one serialized database snapshot. Analytics use a revision check across batches instead. Tantivy work runs outside Tokio's async executor threads. Index commit and reader reload precede acknowledgement of the dirty queue. If acknowledgement fails, replay remains idempotent. A source rollback cannot publish a new message to the index.
 
 Tantivy's atomic commit payload binds the cache to the native database's random identity, canonical path, file device/inode, acknowledged source revision and tokenizer version. It is not a separately written sidecar. Cancelled updates mark the live service for rebuilding. A commit ahead of native acknowledgement is detected again after reopening.
 
@@ -39,9 +39,11 @@ An absent, incompatible or stale index requires a rebuild from native message ro
 
 ## Integration and operational limits
 
-`yoink-stats-search` supplies the repository-level search service. The full Stats Telegram commands, HTTP routes and analytics aggregations are separate product-module work. This slice does not expose them or switch the deployed Python service.
+Stats analytics use Tantivy for nonempty message text filters (`-q` or `--lquery` in Telegram, `q` over HTTP). Import completion means native rows are saved, not that indexing has finished. The first filtered query may need to index pending changes. Unfiltered analytics read native rows directly.
 
-Every search supplies a nonzero chat scope and may further filter sender, inclusive UTC date bounds and exact message type. Native timestamps are signed UTC microseconds, including dates before 1970. Results order by date descending, then internal ID descending. Totals count every matching document, without a global hit cap.
+Aggregates collect matching date and row ID pairs from Tantivy fast fields in chronological order, without the pagination limit. Memory for these keys grows with the number of matches. The reducer loads up to 256 rows at a time from the native database, checking authorization and source revision between batches and before returning. A revision change aborts the request rather than mixing snapshots.
+
+Every search supplies a nonzero chat scope and may further filter sender, inclusive UTC date bounds and exact message type. Native timestamps are signed UTC microseconds, including dates before 1970. Paged results order by date descending, then internal ID descending. Totals count every matching document, without a global hit cap.
 
 Page size is at most 500 and offset at most 100,000. Page size zero, including the default request, returns only the count. Queries are at most 16,384 UTF-8 bytes and 64 distinct tokens, and message-type filters at most 128 bytes. Search scope is not authorization.
 

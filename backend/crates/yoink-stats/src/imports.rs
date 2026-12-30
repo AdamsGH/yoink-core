@@ -56,6 +56,8 @@ pub struct ImportStatus {
     pub status: &'static str,
     pub inserted: u64,
     pub skipped: u64,
+    pub duplicates: u64,
+    pub unsupported: u64,
     pub events: u64,
     pub processed: u64,
     pub total: u64,
@@ -227,6 +229,8 @@ impl ImportJobs {
             status: "running",
             inserted: 0,
             skipped: 0,
+            duplicates: 0,
+            unsupported: 0,
             events: 0,
             processed: 0,
             total: 0,
@@ -280,6 +284,8 @@ impl ImportJobs {
                         job.status.status = "done";
                         job.status.inserted = c.inserted;
                         job.status.skipped = c.skipped;
+                        job.status.duplicates = c.duplicates;
+                        job.status.unsupported = c.unsupported;
                         job.status.events = c.events;
                         job.status.processed = c.total;
                         job.status.total = c.total;
@@ -358,6 +364,8 @@ impl<'a> WriteProgress<'a> {
             job.status.processed = counts.inserted + counts.skipped;
             job.status.inserted = counts.inserted;
             job.status.skipped = counts.skipped;
+            job.status.duplicates = counts.duplicates;
+            job.status.unsupported = counts.unsupported;
             job.status.events = counts.events;
         }
     }

@@ -238,11 +238,6 @@ pub(crate) async fn aggregate(
     } else {
         p.user_id
     };
-    let terms = p.q.as_ref().map(|q| {
-        yoink_stats_search::tokenize(q)
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-    });
     let (fence, mut seed, target_profile) = {
         let mut conn = stats.0.db.connection().await?;
         stats
@@ -269,6 +264,34 @@ pub(crate) async fn aggregate(
         };
         (fence, seed, target)
     };
+    // Take the revision fence before refreshing Tantivy. Every subsequent
+    // batch (including an empty result) must still authorize at that revision.
+    let matches = if let Some(q) = p.q.as_ref().filter(|q| !q.is_empty()) {
+        let search = stats.0.search.read().await;
+        Some(
+            search
+                .as_ref()
+                .ok_or(Error::Unavailable)?
+                .matching_keys(crate::SearchRequest {
+                    chat_id: p.chat_id,
+                    query: Some(q.clone()),
+                    from_user: source_user,
+                    msg_type: p.msg_type.clone(),
+                    from_date: p.start,
+                    to_date: p.end,
+                    ..Default::default()
+                })
+                .await?,
+        )
+    } else {
+        None
+    };
+    let mut indexed = matches.as_deref().map(|keys| {
+        // Relative windows and year filters can narrow the inclusive date bounds.
+        let lo = keys.partition_point(|(date, _)| start.is_some_and(|s| *date < s));
+        let hi = keys.partition_point(|(date, _)| end.is_none_or(|e| *date < e));
+        keys[lo.min(hi)..hi].chunks(BATCH as usize)
+    });
     let incoming_pattern = target_profile["username"]
         .as_str()
         .map(|u| format!("@{}", u.to_lowercase()));
@@ -294,7 +317,6 @@ pub(crate) async fn aggregate(
     }
     .split_whitespace()
     .collect::<BTreeSet<_>>();
-    let mut member_ids = BTreeSet::new();
     let mut cursor = None;
     loop {
         let (rows, finished) = {
@@ -312,30 +334,28 @@ pub(crate) async fn aggregate(
             if revision(&conn).await? != fence {
                 return Err(Error::Unavailable);
             }
-            let keys = message_keys(&conn, p.chat_id, start, end, cursor).await?;
-            if endpoint == "members" {
-                for key in &keys {
-                    if let Some(u) = key.try_get::<Option<i64>, _>("from_user")? {
-                        member_ids.insert(u);
-                    }
-                }
-            }
-            let finished = keys.len() < BATCH as usize;
-            let Some(last) = keys.last() else {
-                break;
+            let ids: Vec<i64> = if let Some(chunks) = &mut indexed {
+                let Some(chunk) = chunks.next() else { break };
+                chunk.iter().map(|&(_, id)| id).collect()
+            } else {
+                let keys = message_keys(&conn, p.chat_id, start, end, cursor).await?;
+                let Some(last) = keys.last() else { break };
+                cursor = Some((last.try_get("date")?, last.try_get("id")?));
+                keys.iter()
+                    .map(|key| key.try_get("id"))
+                    .collect::<Result<_, _>>()?
             };
-            cursor = Some((last.try_get("date")?, last.try_get("id")?));
-            let bodies = terms.is_some()
-                || matches!(
-                    endpoint,
-                    "words"
-                        | "command-words"
-                        | "mention-stats"
-                        | "command-mentions"
-                        | "random"
-                        | "command-random"
-                        | "avg-message-length"
-                );
+            let finished = ids.len() < BATCH as usize;
+            let bodies = matches!(
+                endpoint,
+                "words"
+                    | "command-words"
+                    | "mention-stats"
+                    | "command-mentions"
+                    | "random"
+                    | "command-random"
+                    | "avg-message-length"
+            );
             let body_columns = if bodies {
                 "m.text,m.caption"
             } else {
@@ -358,16 +378,17 @@ pub(crate) async fn aggregate(
             } else {
                 ""
             };
-            let placeholders = vec!["?"; keys.len()].join(",");
+            let placeholders = vec!["?"; ids.len()].join(",");
             let sql = format!(
-                "SELECT m.message_id,m.date,m.from_user,m.msg_type,{body_columns},{title_column},{reply_columns} FROM stats_messages m {join} WHERE m.id IN ({placeholders}) AND (? IS NULL OR m.from_user=?) AND (? IS NULL OR m.msg_type=?) ORDER BY m.date,m.id"
+                "SELECT m.message_id,m.date,m.from_user,m.msg_type,{body_columns},{title_column},{reply_columns} FROM stats_messages m {join} WHERE m.id IN ({placeholders}) AND m.chat_id=? AND (? IS NULL OR m.from_user=?) AND (? IS NULL OR m.msg_type=?) ORDER BY m.date,m.id"
             );
             let mut request = query(&sql);
-            for key in keys {
-                request = request.bind(key.try_get::<i64, _>("id")?);
+            for id in ids {
+                request = request.bind(id);
             }
             (
                 request
+                    .bind(p.chat_id)
                     .bind(source_user)
                     .bind(source_user)
                     .bind(p.msg_type.clone())
@@ -380,19 +401,6 @@ pub(crate) async fn aggregate(
         for r in rows {
             let text = r.try_get::<Option<String>, _>("text")?;
             let caption = r.try_get::<Option<String>, _>("caption")?;
-            if let Some(terms) = &terms {
-                let body = format!(
-                    "{} {}",
-                    text.as_deref().unwrap_or(""),
-                    caption.as_deref().unwrap_or("")
-                );
-                let tokens = yoink_stats_search::tokenize(&body)
-                    .into_iter()
-                    .collect::<BTreeSet<_>>();
-                if terms.is_empty() || !terms.is_subset(&tokens) {
-                    continue;
-                }
-            }
             let timestamp = r.try_get::<i64, _>("date")?;
             let d = date(timestamp)?;
             let uid = r.try_get::<Option<i64>, _>("from_user")?;
@@ -695,10 +703,7 @@ pub(crate) async fn aggregate(
     }
     if endpoint == "members" {
         drop(conn);
-        return members(
-            stats, actor, access, fence, p, &users, member_ids, since, now,
-        )
-        .await;
+        return members(stats, actor, access, fence, p, &users, since, now).await;
     }
     let reaction_count = if matches!(endpoint, "overview" | "user-stats") {
         Some(if endpoint == "overview" {
@@ -804,10 +809,10 @@ async fn members(
     fence: i64,
     p: &Params,
     users: &BTreeMap<i64, User>,
-    mut ids: BTreeSet<i64>,
     since: Option<i64>,
     now: DateTime<Utc>,
 ) -> Result<Value, Error> {
+    let mut ids = BTreeSet::new();
     let mut message_cursor = None;
     loop {
         let keys = {

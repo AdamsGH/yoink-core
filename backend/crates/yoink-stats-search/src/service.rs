@@ -139,6 +139,28 @@ impl SearchService {
         Ok(SearchPage { items, total })
     }
 
+    /// Return all (UTC microseconds, internal ID) matches in chronological order.
+    /// Callers must fence subsequent batch reads against source and authority changes.
+    pub async fn matching_keys(
+        &self,
+        request: SearchRequest,
+    ) -> Result<Vec<(i64, i64)>, SearchError> {
+        source::validate(&request)?;
+        if request.limit != 0
+            || request.offset != 0
+            || request.query.as_deref().is_none_or(str::is_empty)
+        {
+            return Err(SearchError::InvalidInput(
+                "aggregate search requires text and no pagination",
+            ));
+        }
+        let _operation = self.operation.lock().await;
+        // Release the database connection before traversing the refreshed reader.
+        self.refresh_locked(false).await?;
+        self.blocking(move |index| index.matching_keys(&request))
+            .await
+    }
+
     pub async fn refresh(&self) -> Result<RefreshReport, SearchError> {
         self.refresh_inner(false).await
     }
@@ -149,6 +171,10 @@ impl SearchService {
 
     async fn refresh_inner(&self, force: bool) -> Result<RefreshReport, SearchError> {
         let _operation = self.operation.lock().await;
+        self.refresh_locked(force).await
+    }
+
+    async fn refresh_locked(&self, force: bool) -> Result<RefreshReport, SearchError> {
         self.database
             .verify_files()
             .await

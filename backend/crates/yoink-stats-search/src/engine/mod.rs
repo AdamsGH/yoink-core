@@ -153,6 +153,10 @@ impl NativeIndex {
         }
     }
 
+    pub(crate) fn matching_keys(&self, request: &SearchRequest) -> Result<Vec<(i64, i64)>, String> {
+        query::matching_keys(self, request)
+    }
+
     pub(crate) fn search(&self, request: &SearchRequest) -> Result<(u64, Vec<i64>), String> {
         query::search(self, request)
     }

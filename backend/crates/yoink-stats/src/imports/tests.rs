@@ -91,6 +91,7 @@ async fn desktop_entities_media_events_are_additive_and_never_register_users() {
     let f = Fixture::new().await;
     let c = f.stats.import_desktop(1, -100, dump(), 100).await.unwrap();
     assert_eq!((c.inserted, c.skipped, c.events, c.total), (3, 1, 2, 4));
+    assert_eq!((c.duplicates, c.unsupported), (0, 1));
     let row = query("SELECT text FROM stats_messages WHERE message_id=1")
         .fetch_one(f.store.database())
         .await
@@ -115,6 +116,7 @@ async fn desktop_entities_media_events_are_additive_and_never_register_users() {
         .unwrap();
     let c = f.stats.import_desktop(1, -100, dump(), 100).await.unwrap();
     assert_eq!((c.inserted, c.skipped, c.events), (0, 4, 0));
+    assert_eq!((c.duplicates, c.unsupported), (3, 1));
     assert_eq!(
         query("SELECT text FROM stats_messages WHERE message_id=1")
             .fetch_one(f.store.database())
@@ -126,6 +128,67 @@ async fn desktop_entities_media_events_are_additive_and_never_register_users() {
     );
     f.close().await;
 }
+#[tokio::test]
+async fn desktop_recovers_migrated_history_and_messages_without_plain_text() {
+    let f = Fixture::new().await;
+    let mut rows = vec![
+        json!({"id":-5,"text":"original"}),
+        json!({"id":-4,"reply_to_message_id":-5,"file":"not included"}),
+        json!({"id":-3,"type":"service","action":"migrate_to_supergroup"}),
+        json!({"id":1,"type":"service","action":"migrate_from_group"}),
+        json!({"id":2,"location_information":{}}),
+        json!({"id":3,"rich_message":{"blocks":[{"text":{"text":["one ",{"text":"two","href":"private"}]}},{"text":"three"}]}}),
+        json!({"id":4,"todo_list":{"title":"List","answers":[{"text":"item"}]}}),
+        json!({"id":5,"text":""}),
+        json!({"id":0,"text":"invalid"}),
+    ];
+    for row in &mut rows {
+        row["date"] = json!("2024-02-08T03:42:19");
+        if row["type"].is_null() {
+            row["type"] = json!("message");
+        }
+    }
+    let bytes = serde_json::to_vec(&json!({"messages":rows})).unwrap();
+    for (inserted, duplicates) in [(8, 0), (0, 8)] {
+        let c = f
+            .stats
+            .import_desktop(1, -100, bytes.clone(), 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            (c.inserted, c.duplicates, c.unsupported),
+            (inserted, duplicates, 1)
+        );
+        assert_eq!(c.total, c.inserted + c.skipped);
+    }
+    let rows =
+        query("SELECT msg_type,reply_to_message,caption FROM stats_messages ORDER BY message_id")
+            .fetch_all(f.store.database())
+            .await
+            .unwrap();
+    let kinds: Vec<_> = rows
+        .iter()
+        .map(|r| r.try_get::<String, _>(0).unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "text",
+            "document",
+            "migrate_to_supergroup",
+            "migrate_from_group",
+            "location",
+            "rich_message",
+            "checklist",
+            "unknown"
+        ]
+    );
+    assert_eq!(rows[1].try_get::<i64, _>(1).unwrap(), -5);
+    assert_eq!(rows[5].try_get::<String, _>(2).unwrap(), "one two\nthree");
+    assert_eq!(rows[6].try_get::<String, _>(2).unwrap(), "List\nitem");
+    f.close().await;
+}
+
 #[tokio::test]
 async fn invalid_later_row_rolls_back_messages_names_and_events() {
     let f = Fixture::new().await;
@@ -216,6 +279,8 @@ async fn owner_checks_input_caps_retention_and_frontend_status_shape() {
     let shape = serde_json::to_value(status).unwrap();
     assert_eq!(shape["status"], "done");
     assert_eq!(shape["processed"], 4);
+    assert_eq!(shape["duplicates"], 0);
+    assert_eq!(shape["unsupported"], 1);
     assert!(shape["error"].is_null());
     for field in [
         "job_id",

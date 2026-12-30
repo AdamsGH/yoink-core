@@ -649,6 +649,41 @@ async fn legacy_response_time_eligibility_rounding_and_filtered_results() {
 }
 
 #[tokio::test]
+async fn analytics_queries_refresh_tantivy_and_exclude_deleted_documents() {
+    let f = fixture().await;
+    query("INSERT INTO stats_messages(message_id,chat_id,date,from_user,text,caption,msg_type) VALUES(-1,-100,1000,2,'Кофе','с молоком','photo'),(2,-100,2000,2,'кофе',NULL,'text'),(3,-101,3000,2,'кофе с молоком',NULL,'text')")
+        .execute(f.store.database()).await.unwrap();
+    let overview = |q: &str| {
+        f.stats.analytics(
+            1,
+            "overview",
+            yoink_stats::Params {
+                chat_id: -100,
+                q: Some(q.to_owned()),
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(count(&f, "stats_search_dirty").await, 3);
+    assert_eq!(overview("МОЛОКОМ кофе").await.unwrap()["total_messages"], 1);
+    assert_eq!(count(&f, "stats_search_dirty").await, 0);
+    query("UPDATE stats_messages SET caption=NULL WHERE message_id=-1")
+        .execute(f.store.database())
+        .await
+        .unwrap();
+    assert_eq!(overview("кофе молоком").await.unwrap()["total_messages"], 0);
+    assert_eq!(overview("кофе").await.unwrap()["total_messages"], 2);
+    query("DELETE FROM stats_messages WHERE message_id=-1")
+        .execute(f.store.database())
+        .await
+        .unwrap();
+    assert_eq!(overview("кофе").await.unwrap()["total_messages"], 1);
+    assert_eq!(overview("?!").await.unwrap()["total_messages"], 0);
+    assert_eq!(overview("").await.unwrap()["total_messages"], 1);
+    f.stats.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn filtered_bounded_reducers_apply_sql_date_user_and_type_filters() {
     let f = fixture().await;
     let mut historical = message(1, 1000, "old historical body");

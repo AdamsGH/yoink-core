@@ -2,9 +2,9 @@ use std::ops::Bound;
 
 use chrono::NaiveDate;
 use tantivy::{
-    Order, TantivyDocument, Term,
+    Order, TERMINATED, TantivyDocument, Term,
     collector::{Count, TopDocs, sort_key::SortByStaticFastValue},
-    query::{BooleanQuery, Occur, Query, RangeQuery, TermQuery},
+    query::{BooleanQuery, EnableScoring, Occur, Query, RangeQuery, TermQuery},
     schema::{IndexRecordOption, Value},
 };
 
@@ -12,10 +12,7 @@ use crate::{SearchRequest, tokenizer::tokenize};
 
 use super::{NativeIndex, index_error};
 
-pub(super) fn search(
-    index: &NativeIndex,
-    request: &SearchRequest,
-) -> Result<(u64, Vec<i64>), String> {
+fn build(index: &NativeIndex, request: &SearchRequest) -> Option<BooleanQuery> {
     let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(
         Occur::Must,
         Box::new(TermQuery::new(
@@ -64,7 +61,7 @@ pub(super) fn search(
         terms.sort_unstable();
         terms.dedup();
         if terms.is_empty() {
-            return Ok((0, Vec::new()));
+            return None;
         }
         for term in terms {
             clauses.push((
@@ -76,7 +73,50 @@ pub(super) fn search(
             ));
         }
     }
-    let query = BooleanQuery::new(clauses);
+    Some(BooleanQuery::new(clauses))
+}
+
+// Aggregates need every match, not a ranked page or a growing TopDocs offset.
+// Read just the chronological keys from fast fields, not stored message bodies.
+pub(super) fn matching_keys(
+    index: &NativeIndex,
+    request: &SearchRequest,
+) -> Result<Vec<(i64, i64)>, String> {
+    let Some(query) = build(index, request) else {
+        return Ok(Vec::new());
+    };
+    let searcher = index.reader.searcher();
+    let weight = query
+        .weight(EnableScoring::disabled_from_searcher(&searcher))
+        .map_err(index_error)?;
+    let mut keys = Vec::new();
+    for segment in searcher.segment_readers() {
+        let ids = segment.fast_fields().i64("id").map_err(index_error)?;
+        let dates = segment.fast_fields().i64("date").map_err(index_error)?;
+        let mut scorer = weight.scorer(segment, 1.0).map_err(index_error)?;
+        while scorer.doc() != TERMINATED {
+            let doc = scorer.doc();
+            if !segment.is_deleted(doc) {
+                let key = dates
+                    .first(doc)
+                    .zip(ids.first(doc))
+                    .ok_or("corrupt search document: missing date or ID")?;
+                keys.push(key);
+            }
+            scorer.advance();
+        }
+    }
+    keys.sort_unstable();
+    Ok(keys)
+}
+
+pub(super) fn search(
+    index: &NativeIndex,
+    request: &SearchRequest,
+) -> Result<(u64, Vec<i64>), String> {
+    let Some(query) = build(index, request) else {
+        return Ok((0, Vec::new()));
+    };
     let searcher = index.reader.searcher();
     if request.limit == 0 {
         return Ok((

@@ -14,6 +14,8 @@ type Ownership<'a> = (
 pub struct ImportCounts {
     pub inserted: u64,
     pub skipped: u64,
+    pub duplicates: u64,
+    pub unsupported: u64,
     pub events: u64,
     pub total: u64,
 }
@@ -35,6 +37,37 @@ fn flatten(v: &Value) -> String {
                 .collect()
         })
         .unwrap_or_default()
+}
+// Desktop rich text nests inline spans and block containers. Only collect
+// visible text, never metadata such as file paths, IDs or link targets.
+fn rich_text(value: &Value, out: &mut String) {
+    match value {
+        Value::String(s) => out.push_str(s),
+        Value::Array(values) => {
+            for v in values {
+                rich_text(v, out);
+            }
+        }
+        Value::Object(obj) => {
+            for key in [
+                "title", "text", "blocks", "items", "rows", "cells", "answers", "caption",
+            ] {
+                if let Some(child) = obj.get(key) {
+                    if let Some(parts) = child.as_array().filter(|_| key != "text") {
+                        for part in parts {
+                            if !out.is_empty() {
+                                out.push('\n');
+                            }
+                            rich_text(part, out);
+                        }
+                    } else {
+                        rich_text(child, out);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }
 fn date(v: &Value) -> Result<i64, Error> {
     let s = v["date"].as_str().ok_or(Error::Invalid)?;
@@ -74,7 +107,9 @@ pub(super) struct Message {
     left: bool,
 }
 pub(super) fn normalize(m: &Value) -> Result<Option<Message>, Error> {
-    let Some(id) = m["id"].as_i64().filter(|id| *id > 0) else {
+    // Desktop uses negative IDs (including reply targets) for the original
+    // group's history after migration to a supergroup. Preserve that namespace.
+    let Some(id) = m["id"].as_i64().filter(|id| *id != 0) else {
         return Ok(None);
     };
     if !matches!(m["type"].as_str(), Some("message" | "service")) {
@@ -83,7 +118,7 @@ pub(super) fn normalize(m: &Value) -> Result<Option<Message>, Error> {
     let timestamp = date(m)?;
     let service = m["type"] == "service";
     let uid = user(&m[if service { "actor_id" } else { "from_id" }]);
-    let content = flatten(&m["text"]);
+    let mut content = flatten(&m["text"]);
     let action = m["action"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -108,10 +143,27 @@ pub(super) fn normalize(m: &Value) -> Result<Option<Message>, Error> {
             "video_message" => "video_note",
             s => s,
         }
-    } else if !content.is_empty() {
-        "text"
+    } else if m["file"].is_string() {
+        "document"
+    } else if m["location_information"].is_object() {
+        "location"
+    } else if m["rich_message"].is_object() {
+        if content.is_empty() {
+            rich_text(&m["rich_message"], &mut content);
+        }
+        "rich_message"
+    } else if m["todo_list"].is_object() {
+        if content.is_empty() {
+            rich_text(&m["todo_list"], &mut content);
+        }
+        "checklist"
     } else if m["poll"].is_object() {
         "poll"
+    } else if !content.is_empty() {
+        "text"
+    } else if m["text"].is_string() || m["text"].is_array() {
+        // A message envelope with an empty body still contributes activity.
+        "unknown"
     } else {
         return Ok(None);
     };
@@ -260,6 +312,7 @@ impl Stats {
                 index += 1;
                 let Some(m) = message else {
                     counts.skipped += 1;
+                    counts.unsupported += 1;
                     continue;
                 };
                 let inserted = insert
@@ -281,6 +334,7 @@ impl Stats {
                     .map_err(|_| Error::Database)?;
                 if inserted == 0 {
                     counts.skipped += 1;
+                    counts.duplicates += 1;
                     continue;
                 }
                 counts.inserted += 1;
