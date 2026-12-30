@@ -43,6 +43,10 @@ Username refresh starts after 60 seconds by default and repeats every 3600 secon
 
 [Search](stats-search.md) uses an explicit tokenizer contract. It is not identical to PostgreSQL full-text search.
 
-Imports run through the native job lifecycle with bounded files and record counts. Rebuilding the derived index does not replace application rows.
+Owners can import a single Telegram Desktop chat from **Chat Stats > Import**. Export as machine-readable JSON without media. The page shows the server's file and message limits. For larger histories export shorter date ranges. Existing messages are skipped, so overlapping ranges are safe.
+
+The browser sends 4 MiB parts and counts bytes only after the server acknowledges them. A transient failure retries the same part. Once the final part arrives, the server validates the full export and saves it in short transactions. A restart loses unfinished uploads and job status, but completed batches remain. Import the same file again to finish. Server paths are relative to the configured private import root (`/state/stats-import` in Compose) and have the same limits.
+
+For an optional LAN route, set `yoink_stats_import_lan_origin` in Compose to a trusted HTTPS origin serving **the same running instance**. It receives the owner's bearer token and chat data. Restrict it to your LAN. Allow the public app origin to call `GET /api/v1/stats/import/limits` and `PUT /api/v1/stats/import/uploads/{upload_id}` with the Authorization and Content-Type headers, including OPTIONS preflights. The browser checks that the LAN endpoint reports the same configuration. If it is unavailable or the browser denies local network access, transfers use the original API. Leave the setting empty for same-origin uploads only.
 
 The [product configuration reference](../architecture/products.md) lists limits and lifecycle behavior. No production-scale throughput claim is made.

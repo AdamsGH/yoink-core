@@ -164,6 +164,7 @@ mod tests {
             stats.clone(),
             yoink_stats::imports::ImportConfig {
                 root: dir.path().to_owned(),
+                lan_origin: None,
                 max_bytes: 4096,
                 max_messages: 100,
                 max_jobs: 4,
@@ -216,15 +217,17 @@ mod tests {
             assert_eq!(response.status(), expected);
             assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         }
-        for (query, body) in [
-            ("chat_id=100", multipart.clone()),
+        for (query, body, expected) in [
+            ("chat_id=100", multipart.clone(), StatusCode::BAD_REQUEST),
             (
                 "chat_id=-100",
                 multipart.replace("result.json", "result.txt"),
+                StatusCode::BAD_REQUEST,
             ),
             (
                 "chat_id=-100",
                 multipart.replace("{\"messages\":[]}", &"x".repeat(4097)),
+                StatusCode::PAYLOAD_TOO_LARGE,
             ),
         ] {
             let request = Request::builder()
@@ -239,7 +242,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 app.clone().oneshot(request).await.unwrap().status(),
-                StatusCode::BAD_REQUEST
+                expected
             );
         }
         std::fs::write(dir.path().join("result.json"), b"{\"messages\":[]}").unwrap();

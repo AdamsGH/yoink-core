@@ -66,6 +66,10 @@ pub enum Error {
     Forbidden,
     #[error("invalid_request")]
     Invalid,
+    #[error("export_too_large")]
+    ExportTooLarge,
+    #[error("too_many_messages")]
+    TooManyMessages,
     #[error("stats_unavailable")]
     Unavailable,
     #[error("search_error")]

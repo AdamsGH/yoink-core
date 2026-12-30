@@ -109,6 +109,7 @@ services:
       YOINK_RUST_INBOX_WORKSPACE: /tmp/yoink-inbox
       YOINK_RUST_STATS_INDEX_DIR: /state/stats-search
       YOINK_RUST_STATS_IMPORT_ROOT: /state/stats-import
+      YOINK_RUST_STATS_IMPORT_LAN_ORIGIN: ${yoink_stats_import_lan_origin:-}
       TMPDIR: /tmp/yoink-work
       TURSO_TMPDIR: /tmp/yoink-work
     volumes: !override

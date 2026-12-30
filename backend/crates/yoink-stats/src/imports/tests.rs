@@ -56,6 +56,7 @@ impl Fixture {
             stats.clone(),
             ImportConfig {
                 root: dir.path().to_owned(),
+                lan_origin: None,
                 max_bytes: 16384,
                 max_messages: 100,
                 max_jobs: 1,
@@ -204,7 +205,7 @@ async fn owner_checks_input_caps_retention_and_frontend_status_shape() {
     ));
     assert!(matches!(
         f.stats.import_desktop(1, -100, dump(), 1).await,
-        Err(Error::Invalid)
+        Err(Error::TooManyMessages)
     ));
     let first = f.jobs.start(1, -100, dump()).await.unwrap();
     f.jobs.0.tasks.close();
@@ -260,7 +261,7 @@ async fn owner_checks_input_caps_retention_and_frontend_status_shape() {
 #[tokio::test]
 async fn canceled_bounded_parser_result_keeps_capacity_through_disposal() {
     struct Parsed {
-        messages: Vec<serde_json::Value>,
+        messages: Vec<Option<desktop::Message>>,
         jobs: ImportJobs,
         disposed: Arc<std::sync::atomic::AtomicBool>,
     }
@@ -328,6 +329,12 @@ async fn active_job_cancellation_drains_written_transaction_before_database_reus
     tokio::time::timeout(Duration::from_secs(2), entered.notified())
         .await
         .unwrap();
+    let active = tokio::time::timeout(Duration::from_millis(500), f.jobs.status(1, &job.job_id))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!((active.status, active.total), ("running", 4));
     assert!(f.jobs.reserve_input().is_err());
     f.jobs.cancel_all();
     tokio::time::timeout(Duration::from_secs(2), f.jobs.drain())
@@ -386,10 +393,169 @@ async fn cancellation_closes_admission_drains_and_leaves_database_usable() {
     );
     f.close().await;
 }
+#[tokio::test]
+async fn chunks_are_actor_scoped_ordered_and_release_abandoned_capacity() {
+    let mut f = Fixture::new().await;
+    f.jobs = ImportJobs::new(
+        f.stats.clone(),
+        ImportConfig {
+            max_bytes: CHUNK_BYTES + 1,
+            timeout: Duration::from_secs(1),
+            ..f.jobs.config().clone()
+        },
+    )
+    .unwrap();
+    let data = vec![b' '; CHUNK_BYTES];
+    let id = "a".repeat(32);
+    let send = |actor, chat, offset, part: &'static [u8]| {
+        f.jobs
+            .append_chunk(actor, id.clone(), chat, CHUNK_BYTES + 1, offset, part)
+    };
+    assert!(matches!(
+        send(2, -100, CHUNK_BYTES, b"x").await,
+        Err(Error::Forbidden)
+    ));
+    assert!(matches!(
+        send(1, -100, CHUNK_BYTES, b"x").await,
+        Err(Error::Invalid)
+    ));
+    let first = f
+        .jobs
+        .append_chunk(1, id.clone(), -100, CHUNK_BYTES + 1, 0, &data)
+        .await
+        .unwrap();
+    assert!(first.job.is_none());
+    assert!(f.jobs.reserve_input().is_err());
+    assert!(matches!(
+        send(1, -101, CHUNK_BYTES, b"x").await,
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        f.jobs
+            .append_chunk(
+                1,
+                id.clone(),
+                -100,
+                CHUNK_BYTES + 1,
+                0,
+                &vec![0; CHUNK_BYTES]
+            )
+            .await,
+        Err(Error::Invalid)
+    ));
+    query("UPDATE users SET role='owner' WHERE id=2")
+        .execute(f.store.database())
+        .await
+        .unwrap();
+    assert!(matches!(
+        send(2, -100, CHUNK_BYTES, b"x").await,
+        Err(Error::Invalid)
+    ));
+    f.jobs.discard_upload(2, id.clone()).await.unwrap();
+    assert!(f.jobs.reserve_input().is_err());
+    f.jobs.discard_upload(1, id.clone()).await.unwrap();
+    assert!(f.jobs.reserve_input().is_ok());
+    f.jobs
+        .append_chunk(1, id, -100, CHUNK_BYTES + 1, 0, &data)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while f.jobs.reserve_input().is_err() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    f.close().await;
+}
+
+#[tokio::test]
+async fn batches_validate_before_writing_and_recheck_authority_between_commits() {
+    let mut f = Fixture::new().await;
+    f.jobs = ImportJobs::new(
+        f.stats.clone(),
+        ImportConfig {
+            max_bytes: 256 * 1024,
+            max_messages: 1024,
+            timeout: Duration::from_secs(30),
+            ..f.jobs.config().clone()
+        },
+    )
+    .unwrap();
+    let messages: Vec<_> = (1..=600)
+        .map(|id| json!({"id":id,"type":"message","date":"2026-01-01T00:00:00","text":"fixture"}))
+        .collect();
+    let mut export = json!({"messages":messages});
+    let valid = serde_json::to_vec(&export).unwrap();
+    export["messages"][599]["date"] = json!("invalid");
+    let start = |bytes| {
+        f.jobs
+            .start_reserved(1, -100, bytes, f.jobs.reserve_batched_input().unwrap())
+    };
+    let invalid = start(serde_json::to_vec(&export).unwrap()).await.unwrap();
+    f.jobs.0.tasks.close();
+    f.jobs.0.tasks.wait().await;
+    assert_eq!(
+        f.jobs
+            .status(1, &invalid.job_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .error,
+        Some("invalid_export")
+    );
+    assert!(
+        query("SELECT 1 FROM stats_messages LIMIT 1")
+            .fetch_optional(f.store.database())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    *f.jobs.0.desktop_pause.lock().unwrap() = Some((entered.clone(), release.clone()));
+    let job = start(valid.clone()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    // Queue revocation behind the first transaction, before the next batch.
+    {
+        let revoke = query("UPDATE users SET ban_until=4070908800000000 WHERE id=1")
+            .execute(f.store.database());
+        tokio::pin!(revoke);
+        tokio::select! {
+            biased;
+            _ = &mut revoke => panic!("write must wait for the import transaction"),
+            _ = tokio::task::yield_now() => {}
+        }
+        release.notify_one();
+        revoke.await.unwrap();
+    }
+    f.jobs.0.tasks.wait().await;
+    query("UPDATE users SET ban_until=NULL WHERE id=1")
+        .execute(f.store.database())
+        .await
+        .unwrap();
+    let partial = f.jobs.status(1, &job.job_id).await.unwrap().unwrap();
+    assert_eq!(partial.error, Some("access_denied"));
+    assert!((1..=512).contains(&partial.inserted));
+    assert_eq!(partial.processed, partial.inserted);
+    *f.jobs.0.desktop_pause.lock().unwrap() = None;
+    let retry = start(valid).await.unwrap();
+    f.jobs.0.tasks.wait().await;
+    let completed = f.jobs.status(1, &retry.job_id).await.unwrap().unwrap();
+    assert_eq!(completed.status, "done");
+    assert_eq!(completed.skipped, partial.inserted);
+    assert_eq!(completed.inserted + completed.skipped, 600);
+    f.close().await;
+}
+
 #[test]
 fn config_rejects_zero_caps_relative_root_and_excessive_materialization() {
     let mut c = ImportConfig {
         root: "/imports".into(),
+        lan_origin: None,
         max_bytes: 100,
         max_messages: 10,
         max_jobs: 1,

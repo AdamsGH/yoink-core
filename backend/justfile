@@ -87,6 +87,10 @@ test: check-build-space
     cargo test --workspace --all-features --locked
     node scripts/build-resources.mjs check
 
+test-large-stats-import: check-build-space
+    cargo test --locked -p yoink-http desktop_export_at_52_mib -- --ignored
+    node scripts/build-resources.mjs check
+
 test-download-repair: check-build-space
     cargo test --locked --all-features -j 1 -p yoink-downloads -p yoink-http -p yoink-server
     node scripts/build-resources.mjs check

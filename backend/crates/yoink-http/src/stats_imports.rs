@@ -3,7 +3,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use std::{
@@ -13,20 +13,88 @@ use std::{
 use yoink_stats::{
     Error,
     http::AuthenticatedUser,
-    imports::{ImportJobs, ImportStatus},
+    imports::{CHUNK_BYTES, ChunkReceipt, ImportJobs, ImportStatus},
 };
 
 pub(super) fn router(jobs: ImportJobs) -> Router {
     let limit = jobs.config().max_bytes.saturating_add(64 * 1024);
     Router::new()
         .route("/import", post(upload))
+        .route("/import/limits", get(limits))
+        .route(
+            "/import/uploads/{upload_id}",
+            put(chunk)
+                .delete(discard)
+                .layer(DefaultBodyLimit::max(CHUNK_BYTES)),
+        )
         .route(
             "/import/by-path",
             post(by_path).layer(DefaultBodyLimit::max(32 * 1024)),
         )
         .route("/import/{job_id}", get(status))
+        .layer(Extension(std::sync::Arc::new(tokio::sync::Semaphore::new(
+            4,
+        ))))
         .layer(DefaultBodyLimit::max(limit))
         .with_state(jobs)
+}
+async fn limits(
+    State(jobs): State<ImportJobs>,
+    Extension(actor): Extension<AuthenticatedUser>,
+) -> Result<Json<serde_json::Value>, Error> {
+    jobs.authorize(actor.0).await?;
+    Ok(Json(serde_json::json!({
+        "max_bytes": jobs.config().max_bytes,
+        "max_messages": jobs.config().max_messages,
+        "chunk_bytes": CHUNK_BYTES,
+        "lan_origin": jobs.config().lan_origin,
+    })))
+}
+
+#[derive(Deserialize)]
+struct Chunk {
+    chat_id: i64,
+    total: usize,
+    offset: usize,
+}
+async fn chunk(
+    State(jobs): State<ImportJobs>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Extension(slots): Extension<std::sync::Arc<tokio::sync::Semaphore>>,
+    Path(id): Path<String>,
+    Query(part): Query<Chunk>,
+    request: Request,
+) -> Result<Json<ChunkReceipt>, Error> {
+    jobs.authorize(actor.0).await?;
+    if part.total > jobs.config().max_bytes {
+        return Err(Error::ExportTooLarge);
+    }
+    let _slot = slots.try_acquire().map_err(|_| Error::Unavailable)?;
+    let data = tokio::time::timeout(
+        jobs.config().timeout,
+        axum::body::Bytes::from_request(request, &()),
+    )
+    .await
+    .map_err(|_| Error::Unavailable)?
+    .map_err(|e| body_error(e.status()))?;
+    jobs.append_chunk(actor.0, id, part.chat_id, part.total, part.offset, &data)
+        .await
+        .map(Json)
+}
+async fn discard(
+    State(jobs): State<ImportJobs>,
+    Extension(actor): Extension<AuthenticatedUser>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, Error> {
+    jobs.discard_upload(actor.0, id).await?;
+    Ok(Json(serde_json::json!({"ok":true})))
+}
+fn body_error(status: StatusCode) -> Error {
+    if status == StatusCode::PAYLOAD_TOO_LARGE {
+        Error::ExportTooLarge
+    } else {
+        Error::Invalid
+    }
 }
 #[derive(Deserialize)]
 struct Chat {
@@ -37,6 +105,11 @@ struct Chat {
 struct ByPath {
     path: String,
     chat_id: i64,
+}
+#[derive(Deserialize)]
+struct PathMode {
+    #[serde(default)]
+    batched: bool,
 }
 async fn status(
     State(jobs): State<ImportJobs>,
@@ -65,7 +138,11 @@ async fn upload(
     }
     let bytes = tokio::time::timeout(jobs.config().timeout, async {
         let mut file = None;
-        while let Some(mut field) = multipart.next_field().await.map_err(|_| Error::Invalid)? {
+        while let Some(mut field) = multipart
+            .next_field()
+            .await
+            .map_err(|e| body_error(e.status()))?
+        {
             if field.name() != Some("file")
                 || file.is_some()
                 || !field.file_name().is_some_and(|s| s.ends_with(".json"))
@@ -73,9 +150,9 @@ async fn upload(
                 return Err(Error::Invalid);
             }
             let mut bytes = Vec::new();
-            while let Some(chunk) = field.chunk().await.map_err(|_| Error::Invalid)? {
+            while let Some(chunk) = field.chunk().await.map_err(|e| body_error(e.status()))? {
                 if chunk.len() > jobs.config().max_bytes.saturating_sub(bytes.len()) {
-                    return Err(Error::Invalid);
+                    return Err(Error::ExportTooLarge);
                 }
                 bytes.extend_from_slice(&chunk);
             }
@@ -92,10 +169,15 @@ async fn upload(
 async fn by_path(
     State(jobs): State<ImportJobs>,
     Extension(actor): Extension<AuthenticatedUser>,
+    Query(mode): Query<PathMode>,
     request: Request,
 ) -> Result<Json<ImportStatus>, Error> {
     jobs.authorize(actor.0).await?;
-    let input = jobs.reserve_input()?;
+    let input = if mode.batched {
+        jobs.reserve_batched_input()?
+    } else {
+        jobs.reserve_input()?
+    };
     let (chat, bytes) = tokio::time::timeout(jobs.config().timeout, async {
         let Json(body) = Json::<ByPath>::from_request(request, &())
             .await
@@ -126,7 +208,7 @@ fn read_confined(root: &FilePath, path: &str, max: usize) -> Result<Vec<u8>, Err
         .read_to_end(&mut bytes)
         .map_err(|_| Error::Invalid)?;
     if bytes.len() > max {
-        return Err(Error::Invalid);
+        return Err(Error::ExportTooLarge);
     }
     Ok(bytes)
 }
@@ -252,6 +334,7 @@ mod tests {
                 stats.clone(),
                 yoink_stats::imports::ImportConfig {
                     root: dir.path().to_owned(),
+                    lan_origin: None,
                     max_bytes: 4096,
                     max_messages: 100,
                     max_jobs: 1,
@@ -308,6 +391,135 @@ mod tests {
         });
         Body::from_stream(service.call_all(Body::from("probe").into_data_stream()))
     }
+    fn part_request(offset: usize, total: usize, data: &[u8]) -> Request {
+        Request::builder().method("PUT")
+            .uri(format!("/import/uploads/0123456789abcdef0123456789abcdef?chat_id=-100&total={total}&offset={offset}"))
+            .header("content-type","application/octet-stream")
+            .body(Body::from(data.to_vec())).unwrap()
+    }
+
+    async fn chunk_roundtrip(count: usize, size: usize) {
+        use std::fmt::Write;
+        use yoink_stats::imports::{MAX_BYTES, MAX_MESSAGES};
+        let mut f = Fixture::new().await;
+        f.jobs = ImportJobs::new(
+            f.stats.clone(),
+            yoink_stats::imports::ImportConfig {
+                max_bytes: MAX_BYTES,
+                max_messages: MAX_MESSAGES,
+                timeout: Duration::from_secs(600),
+                ..f.jobs.config().clone()
+            },
+        )
+        .unwrap();
+        let app = router(f.jobs.clone()).layer(Extension(AuthenticatedUser(1)));
+        let mut json = String::with_capacity(size);
+        json.push_str(r#"{"messages":["#);
+        let text = "a".repeat(145);
+        for id in 1..=count {
+            if id > 1 {
+                json.push(',');
+            }
+            write!(json, r#"{{"id":{id},"type":"message","from":"Tester","from_id":"user42","date":"2026-01-01T00:00:00","text":"{text}","text_entities":[{{"type":"plain","text":"{text}"}}]}}"#).unwrap();
+        }
+        json.push_str("]}");
+        assert!(json.len() <= size);
+        let mut bytes = json.into_bytes();
+        bytes.resize(size, b' ');
+        let mut job_id = None;
+        for (i, data) in bytes.chunks(CHUNK_BYTES).enumerate() {
+            let offset = i * CHUNK_BYTES;
+            for _ in 0..2 {
+                let response = app
+                    .clone()
+                    .oneshot(part_request(offset, size, data))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let ack: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(ack["received"], offset + data.len());
+                if offset + data.len() < size {
+                    assert!(ack["job"].is_null());
+                } else {
+                    let id = ack["job"]["job_id"].as_str().unwrap();
+                    assert_eq!(job_id.get_or_insert_with(|| id.to_owned()), id);
+                }
+            }
+        }
+        let id = job_id.unwrap();
+        let mut progress = 0;
+        let mut next_check = 1;
+        loop {
+            let status = f.jobs.status(1, &id).await.unwrap().unwrap();
+            assert!(status.processed >= progress);
+            if status.status != "running" {
+                assert_eq!(status.status, "done", "{:?}", status.error);
+                assert_eq!(status.inserted, count as u64);
+                assert_eq!(status.total, count as u64);
+                break;
+            }
+            progress = status.processed;
+            if progress >= next_check {
+                tokio::time::timeout(Duration::from_secs(5), f.store.verify_schema())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                next_check = progress + 10_000;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if count > 100_000 {
+            assert!(next_check > 1);
+        }
+        assert_eq!(
+            yoink_db::query("SELECT count(*) FROM stats_messages WHERE chat_id=-100")
+                .fetch_one(f.store.database())
+                .await
+                .unwrap()
+                .try_get::<i64, _>(0)
+                .unwrap(),
+            count as i64
+        );
+        f.close().await;
+    }
+
+    #[tokio::test]
+    async fn retried_chunks_and_final_ack_start_one_import() {
+        chunk_roundtrip(512, CHUNK_BYTES + 1).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "large Desktop export; run just test-large-stats-import"]
+    async fn desktop_export_at_52_mib() {
+        chunk_roundtrip(120_000, 55_155_098).await;
+    }
+
+    #[tokio::test]
+    async fn oversized_upload_is_not_a_generic_bad_request() {
+        let f = Fixture::new().await;
+        let app = router(f.jobs.clone()).layer(Extension(AuthenticatedUser(1)));
+        let response = app.oneshot(upload_request("x".repeat(4097))).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(f.jobs.status(1, "1").await.unwrap().is_none());
+        f.close().await;
+    }
+
+    fn upload_request(json: String) -> Request {
+        let body = format!(
+            "--stats\r\nContent-Disposition: form-data; name=\"file\"; filename=\"result.json\"\r\nContent-Type: application/json\r\n\r\n{json}\r\n--stats--\r\n"
+        );
+        Request::builder()
+            .method("POST")
+            .uri("/import?chat_id=-100")
+            .header("content-type", "multipart/form-data; boundary=stats")
+            .header("content-length", body.len())
+            .body(Body::from(body))
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn by_path_authority_and_capacity_reject_before_polling_body() {
         let f = Fixture::new().await;

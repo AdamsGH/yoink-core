@@ -1,6 +1,7 @@
 use crate::config::{ConfigError, invalid};
 use std::{collections::BTreeMap, fmt, path::PathBuf, time::Duration};
 use yoink_music::{MusicCredentials, MusicProvider, MusicSettings};
+use yoink_stats::imports::{MAX_BYTES, MAX_MESSAGES};
 
 pub struct MusicConfig {
     pub settings: MusicSettings,
@@ -23,6 +24,7 @@ pub struct StatsConfig {
     pub text_timeout: Duration,
     pub response_bytes: usize,
     pub import_root: PathBuf,
+    pub import_lan_origin: Option<String>,
     pub import_max_bytes: usize,
     pub import_max_messages: usize,
     pub import_max_jobs: usize,
@@ -261,6 +263,23 @@ fn origins(read: &mut Read<'_>, key: &str) -> Result<Vec<String>, ConfigError> {
     Ok(values)
 }
 
+fn import_lan_origin(read: &mut Read<'_>) -> Result<Option<String>, ConfigError> {
+    let key = "STATS_IMPORT_LAN_ORIGIN";
+    let Some(value) = read(key)?.filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    // This is a trusted destination for owner credentials, not a discovery URL.
+    let origin = url::Url::parse(&value).map_err(|_| invalid(key, "invalid origin"))?;
+    if origin.scheme() != "https"
+        || origin.port() == Some(0)
+        || value.len() > 2048
+        || origin.origin().ascii_serialization() != value
+    {
+        return Err(invalid(key, "expected a canonical HTTPS origin"));
+    }
+    Ok(Some(value))
+}
+
 impl StatsConfig {
     pub fn from_lookup(
         read: &mut Read<'_>,
@@ -287,17 +306,23 @@ impl StatsConfig {
                 1024 * 1024,
             )? as usize,
             import_root: directory(read, "STATS_IMPORT_ROOT", "/var/lib/yoink/stats-import")?,
+            import_lan_origin: import_lan_origin(read)?,
             import_max_bytes: number(
                 read,
                 "STATS_IMPORT_MAX_BYTES",
-                16 * 1024 * 1024,
+                MAX_BYTES as u64,
                 1024,
-                16 * 1024 * 1024,
+                MAX_BYTES as u64,
             )? as usize,
-            import_max_messages: number(read, "STATS_IMPORT_MAX_MESSAGES", 100000, 1, 100000)?
-                as usize,
+            import_max_messages: number(
+                read,
+                "STATS_IMPORT_MAX_MESSAGES",
+                MAX_MESSAGES as u64,
+                1,
+                MAX_MESSAGES as u64,
+            )? as usize,
             import_max_jobs: number(read, "STATS_IMPORT_MAX_JOBS", 16, 1, 128)? as usize,
-            import_timeout: seconds(read, "STATS_IMPORT_TIMEOUT_SECS", 120, 3600)?,
+            import_timeout: seconds(read, "STATS_IMPORT_TIMEOUT_SECS", 600, 3600)?,
         }))
     }
 }
@@ -386,6 +411,7 @@ mod tests {
         assert_eq!(stats.names.first_delay.as_secs(), 60);
         yoink_http::stats_import::ImportConfig {
             root: stats.import_root,
+            lan_origin: stats.import_lan_origin,
             max_bytes: stats.import_max_bytes,
             max_messages: stats.import_max_messages,
             max_jobs: stats.import_max_jobs,
@@ -414,9 +440,12 @@ mod tests {
         for (key, value) in [
             ("STATS_INDEX_DIR", "relative"),
             ("STATS_IMPORT_ROOT", "/"),
+            ("STATS_IMPORT_LAN_ORIGIN", "http://insecure.example"),
+            ("STATS_IMPORT_LAN_ORIGIN", "https://user@unsafe.example"),
+            ("STATS_IMPORT_LAN_ORIGIN", "https://unsafe.example/path"),
             ("STATS_IMPORT_MAX_JOBS", "0"),
-            ("STATS_IMPORT_MAX_BYTES", "16777217"),
-            ("STATS_IMPORT_MAX_MESSAGES", "100001"),
+            ("STATS_IMPORT_MAX_BYTES", "134217729"),
+            ("STATS_IMPORT_MAX_MESSAGES", "500001"),
             ("STATS_LOOKUP_TIMEOUT_SECS", "121"),
         ] {
             assert!(

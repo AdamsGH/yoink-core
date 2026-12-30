@@ -189,6 +189,9 @@ test-insight-frontend:
 test-downloader-frontend:
     node --test plugins/yoink-dl/frontend/tests/settings.test.mjs
 
+test-stats-frontend:
+    node --test plugins/yoink-stats/frontend/tests/*.test.mjs
+
 # Audit production and build dependencies. Registry failures block verification.
 audit-fe:
     cd frontend && npm run audit:deps
@@ -200,6 +203,7 @@ verify-fe *args="":
     just test-inbox-frontend
     just test-insight-frontend
     just test-downloader-frontend
+    just test-stats-frontend
     just tsc {{args}}
 
 # Native backend, deployment contracts and frontend verification.

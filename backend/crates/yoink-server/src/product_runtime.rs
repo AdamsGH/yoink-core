@@ -126,6 +126,7 @@ impl Products {
                 stats.clone(),
                 yoink_http::stats_import::ImportConfig {
                     root: config.import_root.clone(),
+                    lan_origin: config.import_lan_origin.clone(),
                     max_bytes: config.import_max_bytes,
                     max_messages: config.import_max_messages,
                     max_jobs: config.import_max_jobs,

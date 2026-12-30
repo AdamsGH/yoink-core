@@ -15,6 +15,7 @@ impl IntoResponse for Error {
         let status = match self {
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::Invalid => StatusCode::BAD_REQUEST,
+            Self::ExportTooLarge | Self::TooManyMessages => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Unavailable | Self::Session(yoink_user_session::Error::Unavailable) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }

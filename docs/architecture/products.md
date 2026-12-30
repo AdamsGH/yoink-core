@@ -48,10 +48,11 @@ Stats controls and defaults:
 | STATS_TEXT_TIMEOUT_SECS | 30 | 1..60 |
 | STATS_LOOKUP_RESPONSE_BYTES | 65536 | 1024..1048576 |
 | STATS_IMPORT_ROOT | /var/lib/yoink/stats-import | absolute dedicated directory |
-| STATS_IMPORT_MAX_BYTES | 16777216 | 1024..16777216 |
-| STATS_IMPORT_MAX_MESSAGES | 100000 | 1..100000 |
+| STATS_IMPORT_LAN_ORIGIN | unset | trusted HTTPS origin without a trailing slash, for direct uploads to the same instance |
+| STATS_IMPORT_MAX_BYTES | 134217728 | 1024..134217728 |
+| STATS_IMPORT_MAX_MESSAGES | 500000 | 1..500000 |
 | STATS_IMPORT_MAX_JOBS | 16 | 1..128 |
-| STATS_IMPORT_TIMEOUT_SECS | 120 | 1..3600 |
+| STATS_IMPORT_TIMEOUT_SECS | 600 | 1..3600; idle chunk session, individual request or job deadline |
 
 Username refresh preserves legacy first-delay and interval semantics. Search refresh is a separate native derived-state job. Its default matches the hourly refresh cadence. Missed ticks delay rather than catch up. Legacy declared-only group IDs, retention and chart controls are not invented here.
 
@@ -64,6 +65,8 @@ The root also retains the adapter's generic handler lifecycle immediately after 
 Only then does it drain Music handlers/provider work, reap the Music Executor, stop Stats handlers and flush/close search. Even failed or unpublished startup closes and waits for the retained search tracker. Database close is last. Cleanup is not abandoned at an expired adapter deadline.
 
 Stats import jobs are owner-only, ephemeral and confined to the configured private root. Their retained manager stops admission, cancels and drains every job before Stats shutdown, including failed or canceled startup.
+
+The manager retains at most `STATS_IMPORT_MAX_JOBS` results. It also caps concurrent exports at 256 MiB divided by the configured maximum file size (two at the default), including partial uploads and parsing. This is an input budget, not an RSS limit. The parser normalizes one JSON record at a time before writing. An individual record may occupy at most 2 MiB. Chunk uploads and server paths with `batched=true` release the single database connection between transactions and check ownership in each. The legacy multipart API and default server path mode retain whole-file atomicity. Status checks can reuse the current transaction's verified owner while it holds the only connection.
 
 ## Verification
 

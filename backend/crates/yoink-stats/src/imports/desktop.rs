@@ -5,6 +5,11 @@ use turso::transaction::TransactionBehavior;
 use yoink_access::Role;
 use yoink_db::{Transaction, query};
 
+type Ownership<'a> = (
+    &'a tokio_util::task::TaskTracker,
+    Option<(std::sync::Arc<super::ImportInput>, u64)>,
+);
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ImportCounts {
     pub inserted: u64,
@@ -49,6 +54,117 @@ fn bounded(s: Option<&str>, max: usize) -> Result<Option<&str>, Error> {
         Ok(s)
     }
 }
+
+// Keep only columns needed by the transaction, not the Desktop JSON trees.
+#[derive(Debug)]
+pub(super) struct Message {
+    id: i64,
+    timestamp: i64,
+    uid: Option<i64>,
+    reply: Option<i64>,
+    forward: Option<i64>,
+    text: Option<String>,
+    caption: Option<String>,
+    kind: String,
+    sticker: Option<String>,
+    title: Option<String>,
+    file: Option<String>,
+    name: Option<String>,
+    members: Vec<i64>,
+    left: bool,
+}
+pub(super) fn normalize(m: &Value) -> Result<Option<Message>, Error> {
+    let Some(id) = m["id"].as_i64().filter(|id| *id > 0) else {
+        return Ok(None);
+    };
+    if !matches!(m["type"].as_str(), Some("message" | "service")) {
+        return Ok(None);
+    }
+    let timestamp = date(m)?;
+    let service = m["type"] == "service";
+    let uid = user(&m[if service { "actor_id" } else { "from_id" }]);
+    let content = flatten(&m["text"]);
+    let action = m["action"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("service");
+    let media = m["media_type"].as_str();
+    let kind = if service {
+        match action {
+            "edit_group_title" => "new_chat_title",
+            "pin_message" => "pinned_message",
+            "edit_group_photo" => "new_chat_photo",
+            "invite_members" | "join_group_by_link" => "new_chat_members",
+            "remove_members" => "left_chat_member",
+            s => s,
+        }
+    } else if m["photo"].as_str().is_some() {
+        "photo"
+    } else if let Some(media) = media {
+        match media {
+            "audio_file" => "audio",
+            "video_file" => "video",
+            "voice_message" => "voice",
+            "video_message" => "video_note",
+            s => s,
+        }
+    } else if !content.is_empty() {
+        "text"
+    } else if m["poll"].is_object() {
+        "poll"
+    } else {
+        return Ok(None);
+    };
+    bounded(Some(kind), 32)?;
+    let title = bounded(m["title"].as_str(), 256)?;
+    let sticker = bounded(m["sticker_emoji"].as_str(), 128)?;
+    let file = if media == Some("sticker") {
+        m["file"].as_str().filter(|s| !s.contains(".webp"))
+    } else {
+        None
+    };
+    bounded(file, 256)?;
+    let is_media = kind != "text" && !service;
+    let mut members = Vec::new();
+    if service
+        && matches!(
+            action,
+            "invite_members" | "join_group_by_link" | "remove_members"
+        )
+    {
+        members = m["members"]
+            .as_array()
+            .map(|a| a.iter().filter_map(user).collect())
+            .unwrap_or_default();
+        if members.is_empty() && action != "remove_members" {
+            members.extend(uid);
+        }
+        members.sort_unstable();
+        members.dedup();
+    }
+    let content = (!content.is_empty()).then_some(content);
+    let (text, caption) = if is_media {
+        (None, content)
+    } else {
+        (content, None)
+    };
+    Ok(Some(Message {
+        id,
+        timestamp,
+        uid,
+        reply: m["reply_to_message_id"].as_i64(),
+        forward: m["forwarded_from"].as_str().and(uid),
+        text,
+        caption,
+        kind: kind.to_owned(),
+        sticker: sticker.map(str::to_owned),
+        title: title.map(str::to_owned),
+        file: file.map(str::to_owned),
+        name: bounded(m["from"].as_str(), 256)?.map(str::to_owned),
+        members,
+        left: action == "remove_members",
+    }))
+}
 impl Stats {
     /// Atomic additive import. Existing live rows, names and core users are untouched.
     pub async fn import_desktop(
@@ -88,10 +204,7 @@ impl Stats {
         chat: i64,
         bytes: Vec<u8>,
         max_messages: usize,
-        ownership: (
-            &tokio_util::task::TaskTracker,
-            Option<std::sync::Arc<super::ImportInput>>,
-        ),
+        ownership: Ownership<'_>,
         #[cfg(test)] pause: Option<(&tokio::sync::Notify, &tokio::sync::Notify)>,
     ) -> Result<ImportCounts, Error> {
         if self.role(actor).await? != Role::Owner {
@@ -99,134 +212,111 @@ impl Stats {
         }
         if chat >= 0
             || max_messages == 0
-            || max_messages > 100_000
-            || bytes.len() > 16 * 1024 * 1024
+            || max_messages > super::MAX_MESSAGES
+            || bytes.len() > super::MAX_BYTES
         {
             return Err(Error::Invalid);
         }
         let (tasks, input) = ownership;
         // Drop an undelivered parsed export before its capacity reservation.
-        let (messages, _input) = yoink_stats_search::tracked_blocking(tasks, move || {
+        let (messages, reservation) = yoink_stats_search::tracked_blocking(tasks, move || {
             Ok((super::parser::messages(&bytes, max_messages), input))
         })
         .await
         .map_err(|_| Error::Unavailable)?;
-        let messages = messages?;
-        let mut conn = self.0.db.connection().await?;
-        let tx = Transaction::new(&mut conn, TransactionBehavior::Immediate)
-            .await
-            .map_err(|_| Error::Database)?;
-        self.import_owner(&tx, actor).await?;
+        let mut messages = messages?.into_iter();
         let mut counts = ImportCounts {
             total: messages.len() as u64,
             ..Default::default()
         };
-        for m in &messages {
-            tokio::task::yield_now().await;
-            let Some(id) = m["id"].as_i64().filter(|id| *id > 0) else {
-                counts.skipped += 1;
-                continue;
-            };
-            if !matches!(m["type"].as_str(), Some("message" | "service")) {
-                counts.skipped += 1;
-                continue;
-            }
-            let timestamp = date(m)?;
-            let service = m["type"] == "service";
-            let uid = user(&m[if service { "actor_id" } else { "from_id" }]);
-            let content = flatten(&m["text"]);
-            let action = m["action"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("service");
-            let media = m["media_type"].as_str();
-            let kind = if service {
-                match action {
-                    "edit_group_title" => "new_chat_title",
-                    "pin_message" => "pinned_message",
-                    "edit_group_photo" => "new_chat_photo",
-                    "invite_members" | "join_group_by_link" => "new_chat_members",
-                    "remove_members" => "left_chat_member",
-                    s => s,
-                }
-            } else if m["photo"].as_str().is_some() {
-                "photo"
-            } else if let Some(media) = media {
-                match media {
-                    "audio_file" => "audio",
-                    "video_file" => "video",
-                    "voice_message" => "voice",
-                    "video_message" => "video_note",
-                    s => s,
-                }
-            } else if !content.is_empty() {
-                "text"
-            } else if m["poll"].is_object() {
-                "poll"
-            } else {
-                counts.skipped += 1;
-                continue;
-            };
-            bounded(Some(kind), 32)?;
-            let title = bounded(m["title"].as_str(), 256)?;
-            let sticker = bounded(m["sticker_emoji"].as_str(), 128)?;
-            let file = if media == Some("sticker") {
-                m["file"].as_str().filter(|s| !s.contains(".webp"))
-            } else {
-                None
-            };
-            bounded(file, 256)?;
-            let is_media = kind != "text" && !service;
-            let inserted = query("INSERT INTO stats_messages(message_id,chat_id,date,from_user,reply_to_message,forward_from,text,caption,msg_type,sticker_set_name,new_chat_title,file_id,is_edited) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0) ON CONFLICT(chat_id,message_id) DO NOTHING")
-                .bind(id).bind(chat).bind(timestamp).bind(uid).bind(m["reply_to_message_id"].as_i64())
-                .bind(if m["forwarded_from"].as_str().is_some() { uid } else { None })
-                .bind(if !is_media && !content.is_empty() { Some(content.as_str()) } else { None })
-                .bind(if is_media && !content.is_empty() { Some(content.as_str()) } else { None })
-                .bind(kind).bind(sticker).bind(title).bind(file).execute(&*tx).await?.rows_affected();
-            if inserted == 0 {
-                counts.skipped += 1;
-                continue;
-            }
-            counts.inserted += 1;
-            if let Some(uid) = uid
-                && let Some(name) = bounded(m["from"].as_str(), 256)?
+        let batched = reservation.as_ref().is_some_and(|(input, _)| input.batched);
+        let mut named = std::collections::HashSet::new();
+        // Validate the entire document first. UI jobs then let health checks,
+        // live ingestion and other work acquire the sole connection between commits.
+        while !messages.as_slice().is_empty() {
+            let mut conn = self.0.db.connection().await?;
+            let tx = Transaction::new(&mut conn, TransactionBehavior::Immediate)
+                .await
+                .map_err(|_| Error::Database)?;
+            self.import_owner(&tx, actor).await?;
+            let progress = reservation
+                .as_ref()
+                .map(|(input, id)| super::WriteProgress::begin(input, *id, actor, counts.total));
+            let mut insert = tx.prepare("INSERT INTO stats_messages(message_id,chat_id,date,from_user,reply_to_message,forward_from,text,caption,msg_type,sticker_set_name,new_chat_title,file_id,is_edited) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0) ON CONFLICT(chat_id,message_id) DO NOTHING").await.map_err(|_| Error::Database)?;
+            let started = std::time::Instant::now();
+            let mut index: usize = 0;
+            while !batched
+                || index < 512 && started.elapsed() < std::time::Duration::from_millis(250)
             {
-                query("INSERT INTO stats_user_names(user_id,date,display_name) SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM stats_user_names WHERE user_id=?)")
-                        .bind(uid).bind(Utc::now().timestamp_micros()).bind(name).bind(uid).execute(&*tx).await?;
-            }
-            if service
-                && matches!(
-                    action,
-                    "invite_members" | "join_group_by_link" | "remove_members"
-                )
-            {
-                let mut members: Vec<i64> = m["members"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(user).collect())
-                    .unwrap_or_default();
-                if members.is_empty() && action != "remove_members" {
-                    members.extend(uid);
+                let Some(message) = messages.next() else {
+                    break;
+                };
+                if !batched && index.is_multiple_of(256) {
+                    if let Some(p) = &progress {
+                        p.update(index);
+                    }
+                    tokio::task::yield_now().await;
                 }
-                members.sort_unstable();
-                members.dedup();
-                for member in members {
+                index += 1;
+                let Some(m) = message else {
+                    counts.skipped += 1;
+                    continue;
+                };
+                let inserted = insert
+                    .execute((
+                        m.id,
+                        chat,
+                        m.timestamp,
+                        m.uid,
+                        m.reply,
+                        m.forward,
+                        m.text,
+                        m.caption,
+                        m.kind,
+                        m.sticker,
+                        m.title,
+                        m.file,
+                    ))
+                    .await
+                    .map_err(|_| Error::Database)?;
+                if inserted == 0 {
+                    counts.skipped += 1;
+                    continue;
+                }
+                counts.inserted += 1;
+                if let (Some(uid), Some(name)) = (m.uid, m.name)
+                    && named.insert(uid)
+                {
+                    query("INSERT INTO stats_user_names(user_id,date,display_name) SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM stats_user_names WHERE user_id=?)")
+                    .bind(uid).bind(Utc::now().timestamp_micros()).bind(name).bind(uid).execute(&*tx).await?;
+                }
+                let event = if m.left { "left" } else { "joined" };
+                for member in m.members {
                     tokio::task::yield_now().await;
                     let added = query("INSERT INTO stats_user_events(message_id,chat_id,user_id,date,event) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM stats_user_events WHERE message_id=? AND chat_id=? AND user_id=? AND event=?)")
-                        .bind(id).bind(chat).bind(member).bind(timestamp).bind(if action == "remove_members" { "left" } else { "joined" })
-                        .bind(id).bind(chat).bind(member).bind(if action == "remove_members" { "left" } else { "joined" }).execute(&*tx).await?;
+                    .bind(m.id).bind(chat).bind(member).bind(m.timestamp).bind(event)
+                    .bind(m.id).bind(chat).bind(member).bind(event).execute(&*tx).await?;
                     counts.events += added.rows_affected();
                 }
+                #[cfg(test)]
+                if counts.inserted == 1
+                    && let Some((entered, release)) = pause
+                {
+                    entered.notify_one();
+                    release.notified().await;
+                }
             }
-            #[cfg(test)]
-            if counts.inserted == 1
-                && let Some((entered, release)) = pause
-            {
-                entered.notify_one();
-                release.notified().await;
+            self.import_owner(&tx, actor).await?;
+            drop(insert);
+            tx.commit().await.map_err(|_| Error::Database)?;
+            if let Some(p) = progress {
+                p.committed(counts);
+            }
+            drop(conn);
+            if !messages.as_slice().is_empty() {
+                tokio::task::yield_now().await;
             }
         }
-        self.import_owner(&tx, actor).await?;
-        tx.commit().await.map_err(|_| Error::Database)?;
         Ok(counts)
     }
     async fn import_owner(&self, conn: &turso::Connection, actor: i64) -> Result<(), Error> {

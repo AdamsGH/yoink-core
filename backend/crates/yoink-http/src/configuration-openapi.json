@@ -241,6 +241,8 @@
                 "enum": [
                   "access_denied",
                   "invalid_export",
+                  "too_many_messages",
+                  "message_too_large",
                   "import_stopped",
                   "import_failed"
                 ]
@@ -11155,6 +11157,246 @@
         }
       }
     },
+    "/api/v1/stats/import/limits": {
+      "get": {
+        "summary": "GET /api/v1/stats/import/limits",
+        "operationId": "yoink_http_src_stats_imports_limits_get__api_v1_stats_import_limits",
+        "tags": [
+          "stats"
+        ],
+        "x-source": "backend/crates/yoink-http/src/stats_imports.rs",
+        "x-handler": "limits",
+        "description": "Owner-only limits for a single Telegram Desktop export.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "max_bytes": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "max_messages": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "chunk_bytes": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "lan_origin": {
+                      "type": ["string", "null"],
+                      "description": "Explicitly trusted HTTPS origin for uploads to this same instance, or null."
+                    }
+                  },
+                  "required": [
+                    "max_bytes",
+                    "max_messages",
+                    "chunk_bytes",
+                    "lan_origin"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/api/v1/stats/import/uploads/{upload_id}": {
+      "put": {
+        "summary": "PUT /api/v1/stats/import/uploads/{upload_id}",
+        "operationId": "yoink_http_src_stats_imports_chunk_put__api_v1_stats_import_uploads__upload_id_",
+        "tags": [
+          "stats"
+        ],
+        "x-source": "backend/crates/yoink-http/src/stats_imports.rs",
+        "x-handler": "chunk",
+        "description": "Owner-only. Send consecutive chunks of chunk_bytes (last may be shorter) using a new random ID per file. Retry a lost response at the same offset. The last chunk starts one job that validates the entire document before committing batches. Committed batches survive interruptions; reimport skips existing rows. Partial uploads expire after the configured inactivity timeout.",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          },
+          {
+            "name": "chat_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": -1
+            }
+          },
+          {
+            "name": "total",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "received": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "job": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/ImportStatus"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "received",
+                    "job"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      },
+      "delete": {
+        "summary": "DELETE /api/v1/stats/import/uploads/{upload_id}",
+        "operationId": "yoink_http_src_stats_imports_discard_delete__api_v1_stats_import_uploads__upload_id_",
+        "tags": [
+          "stats"
+        ],
+        "x-source": "backend/crates/yoink-http/src/stats_imports.rs",
+        "x-handler": "discard",
+        "description": "Discard the calling owner's partial upload. Does not cancel a submitted job.",
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{32}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
     "/api/v1/stats/import": {
       "post": {
         "summary": "POST /api/v1/stats/import",
@@ -11247,7 +11489,14 @@
         ],
         "x-source": "backend/crates/yoink-http/src/stats_imports.rs",
         "x-handler": "by_path",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "batched",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean", "default": false }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success",
@@ -11297,7 +11546,7 @@
             }
           }
         },
-        "description": "Owner-only, using fresh native authority. Jobs are actor-isolated, bounded, restart-ephemeral and evicted; missing or evicted jobs return 404. Imports are atomic additive transactions and preserve live rows. Path reads are confined to the configured private root, reject traversal/symlinks/nonregular files, and never delete inputs."
+        "description": "Owner-only. Atomic by default. With batched=true, validates the full document before committing short batches. Already committed rows survive interruptions. Both modes preserve live rows. Path reads are confined to the configured private root, reject traversal/symlinks/nonregular files, and never delete inputs."
       }
     },
     "/api/v1/stats/import/{job_id}": {
@@ -11356,7 +11605,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "description": "Owner-only, using fresh native authority. Jobs are actor-isolated, bounded, restart-ephemeral and evicted; missing or evicted jobs return 404. Imports are atomic additive transactions and preserve live rows."
+        "description": "Owner-only. Jobs are actor-isolated, bounded and restart-ephemeral. Missing or evicted jobs return 404. For batched jobs, processed and inserted count committed work even on interruption."
       }
     },
     "/api/v1/inbox/gh_mutations": {
