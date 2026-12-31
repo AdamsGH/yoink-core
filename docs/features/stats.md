@@ -43,14 +43,6 @@ Username refresh starts after 60 seconds by default and repeats every 3600 secon
 
 [Search](stats-search.md) uses an explicit tokenizer contract. It is not identical to PostgreSQL full-text search.
 
-Owners can import a single Telegram Desktop chat from **Chat Stats > Import**. Export as machine-readable JSON without media. The page shows the server's file and message limits. For larger histories export shorter date ranges. Existing messages are skipped, so overlapping ranges are safe.
+[Import Telegram Desktop chat history](stats/import.md) to fill gaps in a group. The guide covers the two Mini App methods, result counts, retries and optional LAN uploads. For other clients, see the [import API reference](stats/import-api.md).
 
-**Export records** counts every entry in the JSON `messages` array, including service messages. **Inserted** counts new rows. **Skipped** distinguishes previously saved IDs from unsupported entries. Membership events are derived from service messages, not additional export records.
-
-Telegram Desktop gives older messages negative IDs after a group becomes a supergroup. If an earlier import missed that history or messages without text, import the same file into the same chat again. The importer keeps signed IDs and reply targets and does not overwrite existing rows.
-
-The browser sends 4 MiB parts and counts bytes only after the server acknowledges them. A transient failure retries the same part. Once the final part arrives, the server validates the full export and saves it in short transactions. A restart loses unfinished uploads and job status, but completed batches remain. Import the same file again to finish. Server paths are relative to the configured private import root (`/state/stats-import` in Compose) and have the same limits.
-
-For an optional LAN route, set `yoink_stats_import_lan_origin` in Compose to a trusted HTTPS origin serving **the same running instance**. It receives the owner's bearer token and chat data. Restrict it to your LAN. Allow the public app origin to call `GET /api/v1/stats/import/limits` and `PUT /api/v1/stats/import/uploads/{upload_id}` with the Authorization and Content-Type headers, including OPTIONS preflights. The browser checks that the LAN endpoint reports the same configuration. If it is unavailable or the browser denies local network access, transfers use the original API. Leave the setting empty for same-origin uploads only.
-
-The [product configuration reference](../architecture/products.md) lists limits and lifecycle behavior. No production-scale throughput claim is made.
+The Mini App loads period charts in groups of up to three requests while the statistics tab is active. Changing periods or leaving the tab cancels outstanding chart requests. The [product configuration reference](../architecture/products.md) lists server limits and lifecycle behavior.

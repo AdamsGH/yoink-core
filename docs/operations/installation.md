@@ -16,7 +16,7 @@ The default proxy facade connects to the host on port 1080. Copying the example 
 
 ## Configure the instance
 
-1. Clone Yoink with its submodules.
+1. Clone Yoink. For [published images](#use-published-images), select the release tag before configuring anything.
 2. Copy `.env.example` to `.env`.
 3. Set `bot_token`, `owner_id`, `api_id`, `api_hash`, and `yoink_domain`.
 4. Generate `api_secret_key` with `openssl rand -hex 32`.
@@ -30,13 +30,15 @@ The example file retains legacy settings. The Rust binary does not interpret tho
 
 ## Provision the Bot API dependency
 
-The stack expects a local `yoink/tg-bot-api:latest` image. Release images do not include this dependency.
+The stack expects a local `yoink/tg-bot-api:latest` image. The [TDLight build](../../docker/Dockerfile.tg-bot-api) checks for Bot API 10.5 and applies local compatibility patches. This is a protocol version, not a Yoink release. Release images do not include this dependency.
 
 On a fresh host, `just build tg` builds the retained TDLight compatibility server. This is a separate source build. Neither `just build all` nor `just pull-images` performs it.
 
 A different Bot API image needs compatible Compose configuration. Do not assume an arbitrary upstream image implements the optional user-session methods.
 
 ## Build from source
+
+On a fresh host, complete [configuration](#configure-the-instance) and [provision the Bot API](#provision-the-bot-api-dependency). Stop if another instance polls with the same token.
 
 ```sh
 just build all
@@ -46,11 +48,11 @@ just up
 just ps
 ```
 
-The first runtime build initializes private release state and updates the runtime image pin. It does not start the service. An existing container without release state requires explicit adoption, described in [local releases](releases.md).
+The first runtime build initializes private release state and updates the runtime image pin. It does not start the service. After `just up`, [check startup](#check-startup). An existing container without release state requires [explicit adoption](releases.md#adopt-an-existing-installation).
 
 ## Use published images
 
-Check out the published `vMAJOR.MINOR.PATCH` tag before downloading its matching images:
+On a fresh host, check out the published `vMAJOR.MINOR.PATCH` tag. Complete [configuration](#configure-the-instance) and [provision the Bot API](#provision-the-bot-api-dependency). Use a token that no other instance polls.
 
 ```sh
 just pull-images

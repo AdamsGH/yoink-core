@@ -1,13 +1,13 @@
 import { BookOpen, Settings2, Shield, Users, UsersRound } from 'lucide-react'
 
-import type { PluginManifest } from '@core/types/plugin'
+import type { ProductManifest } from '@core/types/product'
 
 import AdminUsersPage       from './src/pages/admin/users'
 import AdminGroupsPage      from './src/pages/admin/groups/AdminGroupsPage'
 import AdminBotSettingsPage from './src/pages/admin/bot-settings'
 import ApiDocsPage          from './src/pages/admin/api-docs'
 
-export const corePlugin: PluginManifest = {
+export const coreProduct: ProductManifest = {
   id: 'core',
   name: 'Core',
 

@@ -1,11 +1,26 @@
 [
   {
-    "title": "Documentation",
+    "title": "Quick starts",
     "pages": [
       {
-        "title": "Documentation",
+        "title": "Telegram, Mini App and HTTP",
         "source": "docs/README.md",
         "slug": "Home"
+      },
+      {
+        "title": "Install from source or published images",
+        "source": "docs/operations/installation.md",
+        "slug": "Operations-Installation"
+      }
+    ]
+  },
+  {
+    "title": "Learn",
+    "pages": [
+      {
+        "title": "How Yoink handles a request",
+        "source": "docs/learn.md",
+        "slug": "Learn"
       }
     ]
   },
@@ -31,11 +46,6 @@
         "title": "PostgreSQL data import",
         "source": "docs/operations/import.md",
         "slug": "Operations-Import"
-      },
-      {
-        "title": "Installation",
-        "source": "docs/operations/installation.md",
-        "slug": "Operations-Installation"
       },
       {
         "title": "Image publication",
@@ -113,14 +123,24 @@
         "slug": "Music"
       },
       {
-        "title": "Stats full-text search",
-        "source": "docs/features/stats-search.md",
-        "slug": "Stats-Search"
-      },
-      {
         "title": "Stats",
         "source": "docs/features/stats.md",
         "slug": "Stats"
+      },
+      {
+        "title": "Import Telegram Desktop chat history",
+        "source": "docs/features/stats/import.md",
+        "slug": "Stats-Import"
+      },
+      {
+        "title": "Stats import API reference",
+        "source": "docs/features/stats/import-api.md",
+        "slug": "Stats-Import-API"
+      },
+      {
+        "title": "Stats full-text search",
+        "source": "docs/features/stats-search.md",
+        "slug": "Stats-Search"
       }
     ]
   },

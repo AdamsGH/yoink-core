@@ -124,11 +124,7 @@ export function checkI18n({ frontendRoot = FRONTEND_ROOT, repoRoot = REPO_ROOT }
 
   const roots = [
     path.join(frontendRoot, 'src'),
-    ...fs.existsSync(path.join(repoRoot, 'plugins'))
-      ? fs.readdirSync(path.join(repoRoot, 'plugins'), { withFileTypes: true })
-          .filter((entry) => entry.isDirectory())
-          .map((entry) => path.join(repoRoot, 'plugins', entry.name, 'frontend'))
-      : [],
+    path.join(frontendRoot, 'products'),
   ];
   const sourceFiles = roots.flatMap(listSourceFiles);
   const coreManifest = path.join(frontendRoot, 'manifest.tsx');

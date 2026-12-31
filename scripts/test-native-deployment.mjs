@@ -41,10 +41,10 @@ test('default and rollback Compose select exclusive runtimes and confined native
     assert.equal(gateway.ports, undefined);
     const rollback = read(true).services;
     assert.equal(rollback.yoink.image, 'yoink/yoink:latest');
-    assert.equal(rollback.yoink.build.dockerfile, 'docker/Dockerfile');
-    assert.equal(rollback.yoink.build.target, undefined);
+    assert.equal(rollback.yoink.build, undefined);
+    assert.equal(rollback.yoink.pull_policy, 'never');
     assert(!rollback.yoink.volumes.some(v => v.target === '/state'));
-    assert(!rollback['yoink-arq-worker'].profiles?.length);
+    assert.equal(rollback['yoink-arq-worker'], undefined);
     for (const service of ['yoink-postgres', 'yoink-redis', 'bgutil', 'yoink-youtubei']) assert(rollback[service]);
     assert.equal(rollback['native-youtube-auth-gateway'], undefined);
   } finally {

@@ -35,11 +35,11 @@ The search service refreshes the index before returning results. Paged searches 
 
 Tantivy's atomic commit payload binds the cache to the native database's random identity, canonical path, file device/inode, acknowledged source revision and tokenizer version. It is not a separately written sidecar. Cancelled updates mark the live service for rebuilding. A commit ahead of native acknowledgement is detected again after reopening.
 
-An absent, incompatible or stale index requires a rebuild from native message rows. Rebuilds read bounded batches. Native source data is never reconstructed from the index. An index error must not cause fallback to stale results or to a different search implementation.
+An absent or incompatible index requires a rebuild from native message rows. Rebuilds and incremental refreshes read up to 256 rows at a time. Each batch starts after the last processed ID instead of rescanning earlier rows. Native source data is never reconstructed from the index. An index error must not cause fallback to stale results or to a different search implementation.
 
 ## Integration and operational limits
 
-Stats analytics use Tantivy for nonempty message text filters (`-q` or `--lquery` in Telegram, `q` over HTTP). Import completion means native rows are saved, not that indexing has finished. The first filtered query may need to index pending changes. Unfiltered analytics read native rows directly.
+Stats analytics use Tantivy for nonempty message text filters (`-q` or `--lquery` in Telegram, `q` over HTTP). [Indexing can continue after an import](../learn.md#text-index). Unfiltered analytics read native rows directly.
 
 Aggregates collect matching date and row ID pairs from Tantivy fast fields in chronological order, without the pagination limit. Memory for these keys grows with the number of matches. The reducer loads up to 256 rows at a time from the native database, checking authorization and source revision between batches and before returning. A revision change aborts the request rather than mixing snapshots.
 

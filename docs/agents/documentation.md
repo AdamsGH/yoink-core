@@ -38,7 +38,7 @@
 2. Check accuracy after each topic move or rewrite.
 3. Update `docs/navigation.json` for public pages.
 4. Run `just test-docs` and `just check-docs`.
-5. Review the complete diff and submodule READMEs.
+5. Review the complete diff and affected component READMEs.
 6. Generate and inspect the Wiki export with `just wiki`.
 7. Confirm that no agent page or agent link enters the Wiki.
 8. Recheck documented release commands before publication.

@@ -1976,7 +1976,9 @@ async fn own_observation_authority_and_cancellation_prevent_audio_admission() {
 async fn observation_prepared_transaction_cancel_drop_timeout_roll_back_snapshot() {
     for mode in ["cancel", "drop", "timeout"] {
         let (_, bot) = wire().await;
-        let f = fixture_with(bot, false, WorkerMode::PersistenceBudget).await;
+        // Use the normal budget for real database work. Only the timeout case
+        // should expire, and only after the transaction reaches the barrier.
+        let f = fixture(bot, false).await;
         let runtime = f.runtime.clone();
         let identity = observation_identity(
             &own_observed_card("https://open.spotify.com/track/abc"),
@@ -2018,6 +2020,9 @@ async fn observation_prepared_transaction_cancel_drop_timeout_roll_back_snapshot
                 assert!(task.await.unwrap_err().is_cancelled());
             }
             _ => {
+                tokio::time::pause();
+                tokio::time::advance(f.runtime.service.persistence_timeout()).await;
+                tokio::time::resume();
                 assert_eq!(task.await.unwrap(), Err(MusicError::Persistence));
             }
         }

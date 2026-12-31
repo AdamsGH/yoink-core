@@ -9,7 +9,11 @@ just test-docs
 just check-docs
 ```
 
-The checker validates local Markdown links and headings, public-page navigation coverage, unique Wiki names, and exclusion of agent instructions from Wiki pages.
+The checker validates local Markdown links and headings, public-page navigation coverage, unique Wiki names and exclusion of agent instructions from Wiki pages.
+
+The tests compare image names with the release matrix and Stats import entries with OpenAPI. They parse public shell examples without running them and check recipe names. The Rust worker protocol tests decode the inline search JSON example.
+
+Review `node scripts/documentation.mjs urls` against [the published URL list](../urls.txt). Each line lists the repository path, Wiki name and heading anchors. Keep a forwarding page at an old path and retain old headings as aliases. After checking compatibility, regenerate the list with `node scripts/documentation.mjs urls > docs/urls.txt`.
 
 It does not prove that prose matches implementation or that an external service is reachable. Review commands, defaults, routes, and authorization against their owning source.
 

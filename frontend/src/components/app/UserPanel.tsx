@@ -6,7 +6,7 @@ import { Download, Music, Film, Package } from 'lucide-react'
 import { meApi } from '@core/lib/api/me'
 import { formatDate } from '@core/lib/utils'
 import { useTelegram } from '@core/layout/TelegramProvider'
-import type { UserStats } from '@core/types/plugin'
+import type { UserStats } from '@core/types/product'
 import { Avatar, AvatarFallback, AvatarImage, Button, Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger, useSidebar } from '@ui'
 import { RoleBadge } from '@app'
 

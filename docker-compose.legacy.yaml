@@ -13,9 +13,7 @@ services:
   yoink:
     image: "${yoink_legacy_image:-yoink/yoink:latest}"
     container_name: yoink
-    build: !override
-      context: .
-      dockerfile: docker/Dockerfile
+    pull_policy: never
     user: !reset null
     read_only: false
     cap_drop: !reset []
@@ -59,6 +57,3 @@ services:
       options:
         max-size: "500M"
         max-file: "3"
-
-  yoink-arq-worker:
-    profiles: !reset []

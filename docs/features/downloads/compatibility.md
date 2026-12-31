@@ -37,6 +37,8 @@ For trailing clip arguments, a colon-form final value later than START is an abs
 
 `/cut URL` and `/cut URL START` open the private clip dialog. Confirmation freezes the selected ranges and quality.
 
+A full video can reuse a compatible video stream. A precise cut needs a new keyframe, so the worker re-encodes the video. For a local HLS range it decodes the short lead-in before trimming to avoid skipping to the next keyframe.
+
 ## Plain URL messages
 
 A visible Telegram URL entity can follow the video path. Hidden text-link targets, captions, and content inserted through another bot do not trigger implicit downloading.

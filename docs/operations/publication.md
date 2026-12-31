@@ -22,16 +22,17 @@ The local TDLight Bot API compatibility build is not in this matrix. Provision i
 ## Publish a release
 
 1. Verify the source and current documentation.
-2. Commit changed submodules before updating their core references.
-3. Update `backend/VERSION` and the runtime pin in `.env.example`.
-4. Run the applicable [verification gates](../development/verification.md).
-5. Push the release commit and matching `vMAJOR.MINOR.PATCH` tag.
-6. Wait for the tag workflow's `required` job to succeed.
-7. Create the GitHub Release on that tag with concise release notes.
+2. Update `backend/VERSION` and the runtime pin in `.env.example`.
+3. Run the [verification gates](../development/verification.md#main-gates), including [local CI](../development/local-ci.md). Scan the committed history before pushing.
+4. Push the release commit and matching `vMAJOR.MINOR.PATCH` tag together.
+5. Wait for the tag workflow's `required` job to succeed.
+6. Create the GitHub Release on that tag with concise release notes.
 
-The workflow scans the histories of core and the four submodules. It runs source checks, builds the frontend, and builds the six images.
+Each workflow runs the [source checks](../development/verification.md#main-gates) and builds the frontend. The six image jobs can then run in parallel.
 
 Master builds use commit-addressed tags. SemVer tags must match the bundle version. Existing published image tags cannot move to another source commit.
+
+For paired pushes, only one job per commit and image runs at a time. The second job can pull the first image by digest instead of rebuilding it. The revision, version and both input hashes must match. A missing or unrelated source requires a build. Registry errors stop publication. New Rust image tags require smoke tests even when the image came from the paired push.
 
 A failed required job means publication is incomplete, even if individual images already exist. Diagnose the failure before retrying it.
 

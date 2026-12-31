@@ -11,12 +11,12 @@ import { AppLayout } from '@core/layout/AppLayout'
 import { useTelegram } from '@core/layout/TelegramProvider'
 import { usePermissions } from '@core/hooks/usePermissions'
 import { ProtectedRoute } from '@core/components/ProtectedRoute'
-import { plugins } from '@core/plugin-registry'
-import type { NavGroup, PluginManifest, PluginRoute } from '@core/types/plugin'
+import { products } from '@core/product-registry'
+import type { NavGroup, ProductManifest, ProductRoute } from '@core/types/product'
 
 import UnauthorizedPage from '@core/pages/unauthorized'
 
-function buildNavGroups(ps: PluginManifest[]): NavGroup[] {
+function buildNavGroups(ps: ProductManifest[]): NavGroup[] {
   const all = ps.flatMap((p) => p.navGroups ?? [])
   // Merge groups with the same label. Unlabelled groups all merge into one.
   const merged = new Map<string, NavGroup>()
@@ -37,7 +37,7 @@ function buildNavGroups(ps: PluginManifest[]): NavGroup[] {
   return [...(unlabelled ? [unlabelled] : []), ...merged.values()]
 }
 
-function resolveStatsEndpoint(ps: PluginManifest[]): string | undefined {
+function resolveStatsEndpoint(ps: ProductManifest[]): string | undefined {
   return ps.find((p) => p.userStatsEndpoint)?.userStatsEndpoint
 }
 
@@ -78,7 +78,7 @@ function AuthGate({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
-function _guardRoute(r: PluginRoute): ReactNode {
+function _guardRoute(r: ProductRoute): ReactNode {
   if (!r.minRole) return r.element
   return <ProtectedRoute minRole={r.minRole}>{r.element}</ProtectedRoute>
 }
@@ -118,10 +118,10 @@ function IndexRedirect({ navGroups }: { navGroups: NavGroup[] }) {
 }
 
 function RefineApp() {
-  const navGroups     = buildNavGroups(plugins)
-  const resources     = plugins.flatMap((p) => p.resources ?? [])
-  const routes        = plugins.flatMap((p) => p.routes)
-  const statsEndpoint = resolveStatsEndpoint(plugins)
+  const navGroups     = buildNavGroups(products)
+  const resources     = products.flatMap((p) => p.resources ?? [])
+  const routes        = products.flatMap((p) => p.routes)
+  const statsEndpoint = resolveStatsEndpoint(products)
 
   return (
     <TooltipProvider delayDuration={300}>

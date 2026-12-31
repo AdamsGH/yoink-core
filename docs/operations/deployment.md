@@ -1,6 +1,8 @@
 # Deployment and rollback
 
-The supplied Compose deployment runs the native Rust backend. PostgreSQL, Redis, and ARQ remain outside default startup. They do not receive current native writes.
+The supplied Compose deployment runs the native Rust backend. PostgreSQL and Redis remain outside default startup. They do not receive current native writes.
+
+The legacy Compose overlay requires an existing local Python image. It neither builds the old application nor starts background jobs. Stop the native service first. After native writes, verify reverse migration or explicitly accept data loss before switching.
 
 ## Services
 

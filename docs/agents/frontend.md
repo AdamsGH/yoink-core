@@ -1,13 +1,13 @@
 # Frontend changes
 
-These rules cover the core SPA and every `plugins/*/frontend/` directory.
+These rules cover the core SPA and every `frontend/products/*/` directory.
 
 - Preserve `frontend/src/components/ui/` as shadcn-managed source. Do not edit its files.
 - Use `EmptyState` from `@app` for empty states, `DividedList` from `@ui` for divided lists and `SkeletonList` from `@ui` for repeated skeleton rows.
-- Call typed modules in `lib/api/` or plugin `api/` directories from pages, not `apiClient` directly.
+- Call typed modules in `lib/api/` or product `api/` directories from pages, not `apiClient` directly.
 - Import UI components from the `@ui` barrel, not subpaths such as `@ui/badge`.
 - Import `IconButton` from `@ui`. Pass the icon as children, not an `icon` prop: `<IconButton tooltip="..." onClick={...}>{icon}</IconButton>`.
-- In plugin frontends, import React Router from `react-router`, not `react-router-dom`.
+- In product pages, import React Router from `react-router`, not `react-router-dom`.
 
 ## Frontend conventions
 

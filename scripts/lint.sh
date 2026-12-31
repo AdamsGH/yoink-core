@@ -2,9 +2,9 @@
 # Ruff lint inside a throwaway container. Forwards every arg to ruff.
 #
 # Path-detection rule: any arg that does NOT start with `-` is treated as
-# a path override and replaces the default `src plugins` target set.
+# a path override and replaces the default `src` target set.
 # Flags (--fix, --select, ...) are forwarded and the default targets stay.
-# This lets `just lint --fix` autofix both trees and `just lint src/yoink`
+# This lets `just lint-py --fix` fix the source tree and `just lint-py src/yoink`
 # scope to a single dir, without needing two separate recipes.
 
 set -euo pipefail
@@ -15,7 +15,7 @@ has_path=0
 for a in $args; do
     case "$a" in -*) ;; *) has_path=1; break ;; esac
 done
-targets="src plugins"
+targets="src"
 [ "$has_path" = "1" ] && targets=""
 
 mount_mode="ro"
@@ -25,7 +25,6 @@ done
 
 docker run --rm \
     -v "$(pwd)/src:/app/src:$mount_mode" \
-    -v "$(pwd)/plugins:/app/plugins:$mount_mode" \
     -v "$(pwd)/pyproject.toml:/app/pyproject.toml:ro" \
     -w /app \
     yoink/yoink:latest \

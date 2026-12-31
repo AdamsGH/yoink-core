@@ -32,8 +32,6 @@ yoink = "yoink.main:main"
 yoink-api = "yoink.api_main_cli:main"
 yoink-combined = "yoink.combined_main:main"
 
-[project.entry-points."yoink.plugins"]
-
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -57,10 +55,6 @@ ignore = ["E501", "B008", "SIM112"]
 "src/yoink/core/api/schemas.py" = ["TC001", "TC002", "TC003"]
 "src/yoink/core/api/routers/*.py" = ["TC001", "TC002", "TC003"]
 "src/yoink/core/api/internal/router.py" = ["TC001", "TC002", "TC003"]
-"plugins/*/src/**/schemas.py" = ["TC001", "TC002", "TC003"]
-"plugins/*/src/**/storage/models.py" = ["TC001", "TC002", "TC003", "RUF100"]
-"plugins/*/src/**/api/**/*.py" = ["TC001", "TC002", "TC003"]
-"plugins/*/src/**/routers/*.py" = ["TC001", "TC002", "TC003"]
 
 [tool.pyrefly]
 project-includes = ["**/*.py*", "**/*.ipynb"]

@@ -52,10 +52,10 @@ test('scanner retains full history, redaction, shared policy, and disposable Doc
     'type=bind,src=/ignore,dst=/.gitleaksignore,readonly',
   ]);
   assert.equal(args[args.indexOf('--network') + 1], 'none');
-  const modules = spawnSync('git', ['config', '--file', path.join(project, '.gitmodules'), '--get-regexp', '^submodule\..*\.path$'], { encoding: 'utf8' });
-  assert.equal(modules.status, 0, modules.stderr);
-  const paths = modules.stdout.trim().split('\n').map(line => line.split(' ')[1]);
-  assert.deepEqual([...REPOSITORIES.slice(1)].sort(), paths.sort());
+  const index = spawnSync('git', ['ls-files', '--stage'], { cwd: project, encoding: 'utf8' });
+  assert.equal(index.status, 0, index.stderr);
+  assert.doesNotMatch(index.stdout, /^160000 /m, 'Add a history scan before introducing a gitlink');
+  assert.deepEqual(REPOSITORIES, ['.']);
 });
 
 test('only the reviewed media-coverage phrase is allowed', t => {

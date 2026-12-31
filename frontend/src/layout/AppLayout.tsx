@@ -9,7 +9,7 @@ import { apiClient } from '@core/lib/api-client'
 import { cn } from '@core/lib/utils'
 import { useTelegram, type CatppuccinFlavor } from '@core/layout/TelegramProvider'
 import type { UserRole } from '@core/types/api'
-import type { NavGroup, NavItem } from '@core/types/plugin'
+import type { NavGroup, NavItem } from '@core/types/product'
 import { UserPanel } from '@app'
 import {
   Button,

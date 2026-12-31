@@ -11,10 +11,7 @@ const __dirname = dirname(__filename)
 export default defineConfig({
   base: '/',
 
-  // resolve.alias is the single source of truth for all alias resolution at
-  // build time. tsconfigPaths is not used — it cannot resolve @core/* from
-  // plugin dirs (outside vite root), so alias covers everything.
-  // tsconfig.json paths entries stay in sync for tsc / editor support only.
+  // Keep the TypeScript paths in sync with these runtime aliases.
   plugins: [tailwindcss(), react()],
 
   resolve: {
@@ -22,14 +19,14 @@ export default defineConfig({
       '@':             resolve(__dirname, 'src'),
       '@core':         resolve(__dirname, 'src'),
       '@core-root':    resolve(__dirname, '.'),
-      '@dl':           resolve(__dirname, '../plugins/yoink-dl/frontend/src'),
-      '@dl-root':      resolve(__dirname, '../plugins/yoink-dl/frontend'),
-      '@stats':        resolve(__dirname, '../plugins/yoink-stats/frontend/src'),
-      '@stats-root':   resolve(__dirname, '../plugins/yoink-stats/frontend'),
-      '@insight':      resolve(__dirname, '../plugins/yoink-insight/frontend/src'),
-      '@insight-root': resolve(__dirname, '../plugins/yoink-insight/frontend'),
-      '@inbox':        resolve(__dirname, '../plugins/yoink-inbox/frontend/src'),
-      '@inbox-root':   resolve(__dirname, '../plugins/yoink-inbox/frontend'),
+      '@dl':           resolve(__dirname, 'products/dl/src'),
+      '@dl-root':      resolve(__dirname, 'products/dl'),
+      '@stats':        resolve(__dirname, 'products/stats/src'),
+      '@stats-root':   resolve(__dirname, 'products/stats'),
+      '@insight':      resolve(__dirname, 'products/insight/src'),
+      '@insight-root': resolve(__dirname, 'products/insight'),
+      '@inbox':        resolve(__dirname, 'products/inbox/src'),
+      '@inbox-root':   resolve(__dirname, 'products/inbox'),
       '@ui':           resolve(__dirname, 'src/components/ui'),
       '@app':          resolve(__dirname, 'src/components/app'),
     },
@@ -55,7 +52,6 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: 5173,
-    fs: { allow: ['..'] },
     proxy: {
       '/api': { target: 'http://localhost:8003', changeOrigin: true },
     },

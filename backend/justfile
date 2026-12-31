@@ -11,6 +11,15 @@ check-build-space:
 clean-builds target='':
     node scripts/build-resources.mjs clean {{quote(target)}}
 
+# Keep third-party artifacts only when populating the disposable CI runner's cache.
+ci-clean-packages:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    packages=$(cargo metadata --locked --no-deps --format-version 1 | node -p 'JSON.parse(require("fs").readFileSync(0)).packages.map(p => p.name).join("\n")')
+    args=()
+    while read -r name; do args+=(-p "$name"); done <<< "$packages"
+    cargo clean --locked "${args[@]}"
+
 test-build-resources:
     node --test scripts/build-resources.test.mjs
 
@@ -318,7 +327,9 @@ test-media-fixtures:
 test-http-contracts:
     node --test crates/yoink-http/tests/openapi-contracts.test.mjs
 
-verify: fmt check lint test smoke check-scripts check-schema-source test-media-fixtures test-http-contracts test-build-resources test-release check-docs
+verify: verify-source test-media-fixtures
+
+verify-source: fmt check lint test smoke check-scripts check-schema-source test-http-contracts test-build-resources test-release check-docs
 
 verify-db: verify test-db
 

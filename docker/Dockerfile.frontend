@@ -5,28 +5,8 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json* ./
 RUN npm ci
 
-WORKDIR /build
-
-# Copy plugin frontends after core - each COPY invalidates cache on content change.
-# If a submodule update doesn't trigger cache invalidation (e.g. BuildKit stale
-# context), pass --build-arg CACHE_BUST=$(git rev-parse HEAD) to force rebuild.
-ARG CACHE_BUST=0
-RUN echo "cache bust: $CACHE_BUST"
-COPY frontend/                      ./frontend/
-COPY plugins/yoink-dl/frontend/     ./plugins/yoink-dl/frontend/
-COPY plugins/yoink-stats/frontend/  ./plugins/yoink-stats/frontend/
-COPY plugins/yoink-insight/frontend/ ./plugins/yoink-insight/frontend/
-COPY plugins/yoink-inbox/frontend/  ./plugins/yoink-inbox/frontend/
-
-RUN rm -rf /build/plugins/yoink-dl/frontend/node_modules \
-         /build/plugins/yoink-stats/frontend/node_modules \
-         /build/plugins/yoink-insight/frontend/node_modules \
-         /build/plugins/yoink-inbox/frontend/node_modules \
- && ln -s /build/frontend/node_modules /build/plugins/yoink-dl/frontend/node_modules \
- && ln -s /build/frontend/node_modules /build/plugins/yoink-stats/frontend/node_modules \
- && ln -s /build/frontend/node_modules /build/plugins/yoink-insight/frontend/node_modules \
- && ln -s /build/frontend/node_modules /build/plugins/yoink-inbox/frontend/node_modules \
- && cd frontend && npm run build
+COPY frontend/ ./
+RUN npm run build
 
 FROM nginx:alpine AS runtime
 COPY --from=builder /build/frontend/dist /usr/share/nginx/html

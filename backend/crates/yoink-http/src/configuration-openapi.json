@@ -3007,7 +3007,7 @@
           "confidence"
         ],
         "x-source": "backend/crates/yoink-inbox/src/feed.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxItem": {
         "type": "object",
@@ -3191,7 +3191,7 @@
           "categories"
         ],
         "x-source": "backend/crates/yoink-inbox/src/feed.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxItemListResponse": {
         "type": "object",
@@ -3218,7 +3218,7 @@
           "next_cursor"
         ],
         "x-source": "backend/crates/yoink-inbox/src/feed.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxCategory": {
         "type": "object",
@@ -3311,7 +3311,7 @@
           "item_count"
         ],
         "x-source": "backend/crates/yoink-inbox/src/catalog.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxGhStar": {
         "type": "object",
@@ -3479,7 +3479,7 @@
           "folder_ids"
         ],
         "x-source": "backend/crates/yoink-inbox/src/stars.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxGhStarListResponse": {
         "type": "object",
@@ -3528,7 +3528,7 @@
           "last_synced_at"
         ],
         "x-source": "backend/crates/yoink-inbox/src/stars.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxCategoryCreate": {
         "type": "object",
@@ -3601,7 +3601,7 @@
           "name"
         ],
         "x-source": "backend/crates/yoink-inbox/src/catalog.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts",
+        "x-consumer": "frontend/products/inbox/src/types/index.ts",
         "additionalProperties": true,
         "description": "Unknown write fields are ignored. Native validation accepts compatible JSON integer/bool coercions."
       },
@@ -3699,7 +3699,7 @@
           "created_at"
         ],
         "x-source": "backend/crates/yoink-inbox/src/catalog.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxGhFolderCreate": {
         "type": "object",
@@ -3755,7 +3755,7 @@
           "name"
         ],
         "x-source": "backend/crates/yoink-inbox/src/catalog.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts",
+        "x-consumer": "frontend/products/inbox/src/types/index.ts",
         "additionalProperties": true,
         "description": "Unknown write fields are ignored. Native validation accepts compatible JSON integer/bool coercions."
       },
@@ -3784,7 +3784,7 @@
         },
         "required": [],
         "x-source": "backend/crates/yoink-inbox/src/catalog.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts",
+        "x-consumer": "frontend/products/inbox/src/types/index.ts",
         "additionalProperties": true,
         "description": "Unknown write fields are ignored. Native validation accepts compatible JSON integer/bool coercions."
       },
@@ -3812,7 +3812,7 @@
           "joined_at"
         ],
         "x-source": "backend/crates/yoink-inbox/src/teams.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxTeam": {
         "type": "object",
@@ -3859,7 +3859,7 @@
           "members"
         ],
         "x-source": "backend/crates/yoink-inbox/src/teams.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxTeamCreate": {
         "type": "object",
@@ -3892,7 +3892,7 @@
           "name"
         ],
         "x-source": "backend/crates/yoink-inbox/src/teams.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts",
+        "x-consumer": "frontend/products/inbox/src/types/index.ts",
         "additionalProperties": true,
         "description": "Unknown write fields are ignored. Native validation accepts compatible JSON integer/bool coercions."
       },
@@ -3915,7 +3915,7 @@
           "value"
         ],
         "x-source": "backend/crates/yoink-inbox/src/catalog.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "RuleAction": {
         "type": "object",
@@ -3935,7 +3935,7 @@
           "params"
         ],
         "x-source": "backend/crates/yoink-inbox/src/catalog.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxRule": {
         "type": "object",
@@ -4003,7 +4003,7 @@
           "modified_at"
         ],
         "x-source": "backend/crates/yoink-inbox/src/catalog.rs",
-        "x-consumer": "plugins/yoink-inbox/frontend/src/types/index.ts"
+        "x-consumer": "frontend/products/inbox/src/types/index.ts"
       },
       "InboxRuleWrite": {
         "type": "object",

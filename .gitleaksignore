@@ -9,5 +9,3 @@ a1f50a1792306681498c64a86cea85f4f4d7c943:docs/backend/media-slice.md:generic-api
 42989f2a6b1287347dcacf52200021fd3a79f1dd:docs/backend/media-slice.md:generic-api-key:13
 97df18eee0f56195cae42d03d608c95af4df235c:docs/backend/media-slice.md:generic-api-key:13
 617f62d04c7206c5ba77f248552c393f1da49b04:docs/backend/media-slice.md:generic-api-key:13
-# Shared YouTube TV OAuth application constant, not a user credential. Identical to the public constant in https://github.com/JuanBindez/pytubefix/blob/6f2e17f585bc82c04e11537027e6f8f59002c250/pytubefix/innertube.py.
-1669f488ddab67479addf976fc2c968bcd5980f0:src/yoink_dl/services/yttv_oauth.py:generic-api-key:14

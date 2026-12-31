@@ -2,7 +2,7 @@
 
 Yoink is a self-hosted Telegram bot and Mini App for media downloads, music links, group statistics, AI summaries, and saved content.
 
-The current runtime is Rust with an embedded Turso database. A confined Python worker handles media and content extraction. The React frontend includes pages from the plugin repositories. Python bot services and PostgreSQL remain legacy migration and recovery tools, not the default deployment.
+The current runtime is Rust with an embedded Turso database. A confined Python worker handles media and content extraction. The React Mini App includes product pages from `frontend/products`. Python bot services and PostgreSQL remain legacy migration and recovery tools, not the default deployment.
 
 ## Features
 
@@ -20,10 +20,10 @@ Access depends on current roles, feature grants, and group policies. A supported
 
 Use the [installation guide](docs/operations/installation.md) for source builds or published Linux amd64 images. It covers credentials, storage permissions, the separate Bot API dependency, and first startup.
 
-Clone the repository with its frontend submodules:
+Clone the repository:
 
 ```sh
-git clone --recurse-submodules https://github.com/AdamsGH/yoink-core.git
+git clone https://github.com/AdamsGH/yoink-core.git
 ```
 
 Do not start a second poller with a bot token that another deployment uses.

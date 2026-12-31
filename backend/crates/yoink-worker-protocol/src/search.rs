@@ -135,6 +135,15 @@ pub fn decode_search_request(frame: &[u8]) -> Result<SearchRequest, ProtocolErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn documented_search_frame_matches_the_wire_protocol() {
+        let guide = include_str!("../../../../docs/features/downloads/inline-search.md");
+        let (_, example) = guide.split_once("```json\n").unwrap();
+        let (frame, _) = example.split_once("\n```").unwrap();
+        decode_search_request(frame.as_bytes()).unwrap();
+    }
+
     #[test]
     fn search_envelope_is_explicit_bounded_and_has_no_source_or_cookies() {
         let mut request = SearchRequest {

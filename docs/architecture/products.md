@@ -66,11 +66,13 @@ Only then does it drain Music handlers/provider work, reap the Music Executor, s
 
 Stats import jobs are owner-only, ephemeral and confined to the configured private root. Their retained manager stops admission, cancels and drains every job before Stats shutdown, including failed or canceled startup.
 
-The manager retains at most `STATS_IMPORT_MAX_JOBS` results. It also caps concurrent exports at 256 MiB divided by the configured maximum file size (two at the default), including partial uploads and parsing. This is an input budget, not an RSS limit. The parser normalizes one JSON record at a time before writing. An individual record may occupy at most 2 MiB. Chunk uploads and server paths with `batched=true` release the single database connection between transactions and check ownership in each. The legacy multipart API and default server path mode retain whole-file atomicity. Status checks can reuse the current transaction's verified owner while it holds the only connection.
+The manager retains at most `STATS_IMPORT_MAX_JOBS` jobs. Concurrent exports also cannot exceed 256 MiB divided by the configured maximum file size, including partial uploads and parsing. This allows two exports by default. It limits input size, not process memory.
+
+The parser validates the entire document before writing. It normalizes one JSON record at a time and rejects records larger than 2 MiB. In [batched mode](../features/stats/import-api.md#import-a-server-file), the writer checks ownership in each transaction. It stops adding records after 512 entries or 250 ms, then commits and releases the connection. This is not a transaction deadline. Status checks can reuse the current transaction's verified owner while it holds the only connection.
 
 ## Verification
 
-The parent owns the single workspace/all-feature build graph and artifact cap. The child does not run Cargo. Parent commands:
+From the repository root, run the workspace checks with all features:
 
 ```sh
 cd backend

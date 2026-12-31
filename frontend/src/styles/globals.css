@@ -6,8 +6,7 @@
 @custom-variant dark (&:is(.dark *));
 
 @source "../components/ui/calendar.tsx";
-@source "../../../plugins/yoink-dl/frontend/src/**/*.tsx";
-@source "../../../plugins/yoink-stats/frontend/src/**/*.tsx";
+@source "../../products/**/*.tsx";
 
 /* Calendar cell size utilities — Tailwind v4 doesn't generate h/w-[--cell-size] automatically */
 .h-\[--cell-size\] { height: var(--cell-size); }

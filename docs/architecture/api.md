@@ -20,7 +20,7 @@ Development impersonation exists only when `YOINK_RUST_DEV_AUTH_ENABLED=true`. I
 | `/api/v1/bot-settings` | Bot configuration and feature/tag settings. |
 | `/api/v1/dl` | Download settings, history, cookies, and content rules. |
 | `/api/v1/music` | Music account statistics. |
-| `/api/v1/stats` | Group analytics and related product operations. |
+| `/api/v1/stats` | Group analytics, member synchronization and [owner-only imports](../features/stats/import-api.md). |
 | `/api/v1/insight` | AI settings, prompts, aliases, providers, and usage. |
 | `/api/v1/inbox` | Saved content, jobs, folders, Stars, rules, and teams. |
 

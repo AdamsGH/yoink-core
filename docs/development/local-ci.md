@@ -23,7 +23,7 @@ The helper pins its controller tools and runner image. The workflow selects the 
 
 The snapshot contains full repository histories, tracked edits, and explicitly selected helper files. It excludes live environment files, tokens, user configuration, and unrelated untracked files.
 
-Dirty submodules, missing tracked files, and source symlinks stop the run. Commit submodule changes before checking a core snapshot.
+Missing tracked files and source symlinks stop the run. Stage new files and deletions before checking a snapshot.
 
 Checkout is skipped inside act so local tracked edits remain in the snapshot.
 

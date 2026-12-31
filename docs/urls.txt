@@ -1,0 +1,52 @@
+docs/README.md Home #documentation #quick-starts #telegram #mini-app #http #learn #use-yoink #operate-an-instance #understand-the-system #develop-and-verify
+docs/architecture/access-control.md Architecture-Access-Control #access-control-and-identity #global-roles-and-blocks #media-command-authorization #telegram-command-menus #frontend-identity-operations #account-and-access-administration #api-key-administration #m2m-api #group-administration #telegram-membership-and-tag-grants #read-only-snapshot-boundary
+docs/architecture/api.md Architecture-Api #http-api #authentication #main-route-families #api-description #settings-concurrency #health-and-metrics #other-interfaces
+docs/architecture/decisions/0001-database-ownership.md Architecture-Decisions-0001-Database-Ownership #0001-separate-ownership-of-legacy-and-rust-database-objects #historical-context #historical-decision #historical-consequences-and-retained-limits
+docs/architecture/decisions/0002-turso-evaluation.md Architecture-Decisions-0002-Turso-Evaluation #0002-historical-turso-evaluation #scope-and-finding #historical-verification-boundary
+docs/architecture/decisions/0003-native-turso-runtime.md Architecture-Decisions-0003-Native-Turso-Runtime #0003-native-turso-runtime #decision #security-boundary #preserved-behavior-and-operational-limits #references
+docs/architecture/frontend.md Architecture-Frontend #frontend-architecture #core-and-product-pages #api-and-state #shared-presentation #core-and-plugin-pages
+docs/architecture/overview.md Architecture-Overview #runtime-architecture #components #request-flow #storage-and-lifecycle #external-effects #related-contracts
+docs/architecture/persistence.md Architecture-Persistence #persistence-and-recovery #ownership-transactions-and-schema #native-rowid-foreign-key-workaround #admission-and-idempotency #claims-leases-and-cancellation #delivery-state-and-uncertainty #outage-recovery-and-backups #provider-routing-compatibility
+docs/architecture/products.md Architecture-Products #native-music-and-stats-composition #configuration #ownership-and-shutdown #verification
+docs/architecture/worker-protocol.md Architecture-Worker-Protocol #worker-protocol #identity-and-bounds #request-families #secrets-and-diagnostics #confinement #artifacts-and-delivery
+docs/development/documentation.md Development-Documentation #documentation-and-wiki #check-documents #export-the-wiki #publish-the-export
+docs/development/fixtures/inbox.md Development-Fixtures-Inbox #inbox-actual-process-fixture #run #scenario-selection #state-and-external-effects #shutdown-evidence #reports-and-cleanup
+docs/development/fixtures/insight-contracts.md Development-Fixtures-Insight-Contracts #insight-focused-verification #commands #contracts #acceptance-boundary
+docs/development/fixtures/insight.md Development-Fixtures-Insight #native-insight-actual-process-fixture #invocation #executable-gates #current-native-interfaces-and-confinement #tls-topology-and-acceptance #bounded-local-checks
+docs/development/fixtures/youtube.md Development-Fixtures-Youtube #youtube-service-fixtures #commands #boundaries #assertions #cleanup-and-evidence
+docs/development/local-ci.md Development-Local-Ci #local-github-ci #requirements #commands #source-snapshot #isolation-and-cleanup
+docs/development/media-fixtures.md Development-Media-Fixtures #media-acceptance-fixtures #runtime-and-guarantees #isolated-container-layout #worker-boundary #verification-limits
+docs/development/verification.md Development-Verification #development-and-verification #main-gates #focused-checks #native-database-lifecycle #integration-fixtures
+docs/development/workers.md Development-Workers #worker-development #task-families #execution-and-network-policy #local-media-tools #source-metadata-and-artifacts #limits #container-backed-tests
+docs/features/downloads/README.md Downloads #downloads #common-commands #settings #authentication-and-history
+docs/features/downloads/compatibility.md Downloads-Compatibility #downloader-commands-and-compatibility #command-contract #playlists-and-clips #plain-url-messages #per-download-quality-choice #saved-settings-and-overrides #subtitle-preferences #quotas-and-active-work #personal-cookies-and-proxy-usage #group-and-topic-boundary #progress-message-lifecycle #versioned-automatic-provider-routing #verification-boundary
+docs/features/downloads/cookies.md Downloads-Cookies #cookies-and-youtube-authentication #personal-cookies #browser-tokens #webapp-origin #api-routes #pool-access #youtube-oauth #polling-and-shutdown #verification
+docs/features/downloads/deferred-media.md Downloads-Deferred-Media #native-deferred-private-media #verification
+docs/features/downloads/history.md Downloads-History #download-history-and-automatic-proxy-routing
+docs/features/downloads/inline-search.md Downloads-Inline-Search #native-downloader-inline-lookup #worker-contract-and-confinement #operational-configuration #focused-checks
+docs/features/downloads/nsfw.md Downloads-Nsfw #native-downloader-nsfw-policy #delivery-boundary #cache-and-durability #existing-frontend-rule-api #legacy-command-and-durable-mark #focused-checks
+docs/features/downloads/settings.md Downloads-Settings #downloader-settings #supported-values #concurrent-edits #proxy-settings #presentation-and-subtitles #compatibility-and-rollback
+docs/features/inbox/README.md Inbox #inbox #workflow #access #api-details #remote-effects
+docs/features/inbox/content.md Inbox-Content #inbox-content-processing #execution #network-policy #limits-and-fallback #cancellation
+docs/features/inbox/contracts.md Inbox-Contracts #inbox-durability-and-compatibility #ingestion-and-classification #folders-and-stars #remote-mutation-ledger #notifications #api-compatibility
+docs/features/inbox/runtime.md Inbox-Runtime #inbox-runtime #configuration #jobs-and-shutdown #shared-services
+docs/features/inbox/telegram.md Inbox-Telegram #inbox-telegram-delivery #destination-authority #text-transport #durable-recovery #lifecycle
+docs/features/insight/README.md Insight #insight #commands #providers #configure #delivery-and-recovery
+docs/features/insight/contracts.md Insight-Contracts #insight-service-contracts #prompts-and-cache #provider-behavior #streaming #research #oauth-and-shared-use
+docs/features/insight/diagnostics.md Insight-Diagnostics #insight-diagnostics #collect-a-report #inspect-older-deliveries #verify
+docs/features/insight/runtime.md Insight-Runtime #insight-runtime-and-configuration #settings #http-and-authority #lifecycle #network-and-content-boundaries
+docs/features/music.md Music #music #use #configuration #persistence-and-delivery
+docs/features/stats-search.md Stats-Search #stats-full-text-search #approved-search-contract #deliberate-differences #source-and-index-lifecycle #integration-and-operational-limits #verification
+docs/features/stats.md Stats #stats #commands #access #configuration #search-and-imports
+docs/features/stats/import-api.md Stats-Import-API #stats-import-api-reference #read-limits #upload-a-part #discard-a-partial-upload #import-a-server-file #import-a-multipart-file #read-job-status
+docs/features/stats/import.md Stats-Import #import-telegram-desktop-chat-history #start-an-import #read-the-result #recover-an-interrupted-import #use-a-trusted-lan-route
+docs/learn.md Learn #how-yoink-handles-a-request #telegram-and-the-mini-app #current-access #group-history #import-jobs #text-index
+docs/operations/backup-restore.md Operations-Backup-Restore #native-backup-and-restore #commands-and-ownership #container-cli #format-and-validation #failure-and-crash-recovery #verification-and-limits
+docs/operations/configuration.md Operations-Configuration #configuration #standalone-and-compose-defaults #core-credentials #database-and-scratch-storage #authentication-and-authorization #product-configuration #proxy-routing-and-network-access #deadlines
+docs/operations/deployment.md Operations-Deployment #deployment-and-rollback #services #state-and-isolation #upgrade-the-backend #rollback #backup-and-restore #legacy-migration
+docs/operations/import.md Operations-Import #postgresql-data-import #source-and-destination #conversion-contract #publication-and-recovery #cutover-remains-explicit #acceptance
+docs/operations/installation.md Operations-Installation #installation #prerequisites #configure-the-instance #provision-the-bot-api-dependency #build-from-source #use-published-images #check-startup
+docs/operations/publication.md Operations-Publication #image-publication #published-images #publish-a-release #registry-access #documentation-and-wiki
+docs/operations/releases.md Operations-Releases #local-releases #version-and-candidate #deploy-and-accept #recovery #prebuilt-upgrades #adopt-an-existing-installation #build-resources-and-reports
+docs/operations/user-session.md Operations-User-Session #user-mode-telegram-session #configuration #http-contracts #shared-client #verification
+docs/operations/youtube-services.md Operations-Youtube-Services #youtube-services #build-and-configuration #credentials-and-lifecycle #container-isolation #admission-and-recovery #verification-limits

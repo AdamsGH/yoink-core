@@ -7,8 +7,8 @@ Focused tests validate product contracts before actual-process acceptance.
 Run from the repository root:
 
 ```sh
-just --justfile backend/justfile test-insight
-just --justfile backend/justfile check-insight
+just --justfile backend/justfile test-crate yoink-insight
+just --justfile backend/justfile lint-crate yoink-insight
 ```
 
 These recipes cover module tests and scoped checks. They do not publish images or contact production providers.
@@ -26,5 +26,3 @@ The [trust fixtures](../../../backend/crates/yoink-insight/tests/fixtures/trust/
 Module tests do not establish real worker confinement, Telegram streaming, browser behavior, or shutdown receipt recovery.
 
 Use [the actual-process fixture](insight.md) for those checks. Keep fixture images matched to the runtime source.
-
-Historical worktree test totals are not a current verification result. Record the command and outcome from the checkout under review.

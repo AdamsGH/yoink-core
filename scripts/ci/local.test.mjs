@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Writable } from 'node:stream';
 import { cacheAction, pinnedActions } from './action-cache.mjs';
-import { BUILDKIT, cleanupOwned, controllerArgs, createSnapshot, HELPER_FILES, humanIdentity, imageWasAbsent, isolatedEnv, localJob, requireStorageSpace, resilientOutput, safeSourcePath } from './local.mjs';
+import { BUILDKIT, cleanupOwned, controllerArgs, createSnapshot, failureSummary, HELPER_FILES, humanIdentity, imageWasAbsent, isolatedEnv, localJob, plainLog, requireStorageSpace, resilientOutput, safeSourcePath } from './local.mjs';
 
 const project = fileURLToPath(new URL('../../', import.meta.url));
 const identity = { name: 'CI Fixture', email: 'fixture@example.invalid' };
@@ -143,6 +143,18 @@ test('controller exposes only a disposable checkout and private Docker data volu
   assert(args.includes('--privileged'));
   assert(args.includes('--cgroupns=private'));
   assert(args.includes('--memory=8g'));
+});
+
+test('workflow failures report the failed test rather than stale browser stderr', () => {
+  const output = '[verify] | test inbox::deadline ... FAILED\n[verify] cleanup\n';
+  assert.equal(failureSummary(output, 'Browser DBus warning'), '[verify] | test inbox::deadline ... FAILED');
+  assert.equal(failureSummary('', 'Docker unavailable'), 'Docker unavailable');
+});
+
+test('local CI emits plain diagnostics while preserving names, numbers and line breaks', () => {
+  const log = '[verify] \u{1F433} docker\n\u2705 Success\n\u274C Failure: сборка #42\n';
+  assert.equal(plainLog(log), '[verify]  docker\n Success\n Failure: сборка #42\n');
+  assert.equal(plainLog('\u{1F9D1}\u{1F3FD}\u200D\u{1F4BB}\u2699\uFE0F\u{1F1E6}\u{1F1F9}'), '');
 });
 
 test('real workflow selection, empty secret files, sandbox and inner socket remain mandatory', () => {

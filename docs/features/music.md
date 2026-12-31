@@ -36,4 +36,4 @@ Resolution activity and audio outcomes use native storage. Native audio cache id
 
 Confirmed receipts replay without another send. Unknown delivery never authorizes an automatic resend.
 
-The native runtime does not start the retained Python music service or depend on a separate downloader plugin process.
+The native runtime runs music requests through the confined worker.

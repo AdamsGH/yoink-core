@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe, HardDrive, Shield, Tag } from 'lucide-react'
 
-import { plugins } from '@core/plugin-registry'
+import { products } from '@core/product-registry'
 import { usePermissions } from '@core/hooks/usePermissions'
 import { CompactCardHeader, PageContainer, SettingRow } from '@app'
 import { botSettingsApi } from '@core/lib/api'
@@ -34,7 +34,7 @@ export default function AdminBotSettingsPage() {
   const { hapticSelection, haptic } = useTelegramWebApp()
   const { hasRole } = usePermissions()
 
-  const pluginSections = plugins
+  const productSections = products
     .flatMap(p => p.botSettingsSections ?? [])
     .filter(s => !s.minRole || hasRole(s.minRole))
 
@@ -241,8 +241,8 @@ export default function AdminBotSettingsPage() {
         </CardContent>
       </Card>
 
-      {/* Plugin-contributed sections */}
-      {pluginSections.map((section, i) => (
+      {/* Product sections */}
+      {productSections.map((section, i) => (
         <Card key={i}>
           <CompactCardHeader title={<>{section.icon}{section.title}</>} />
           <CardContent className="px-4 pb-4">

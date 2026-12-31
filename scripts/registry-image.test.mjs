@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { publishedImage } from './registry-image.mjs';
+import { publicationPlan, publishedImage } from './registry-image.mjs';
 
 const revision = 'a'.repeat(40);
 const args = { image: 'ghcr.io/adamsgh/yoink-core/backend', tag: '0.1.4', revision, user: 'fixture', token: 'fixture' };
@@ -18,6 +18,35 @@ test('only manifest 404 permits publication of a new immutable tag', async () =>
     if (status === 404) assert.equal(await result, false);
     else await assert.rejects(result, /manifest check failed/);
   }
+});
+
+test('paired branch and release pushes reuse only matching linux/amd64 inputs by digest', async () => {
+  const digest = `sha256:${'1'.repeat(64)}`;
+  const options = { ...args, version: args.tag, runtimeHash: 'runtime', youtubeHash: 'youtube' };
+  const labels = {
+    'org.opencontainers.image.revision': revision, 'org.opencontainers.image.version': args.tag,
+    'io.yoink.input-sha256': 'runtime', 'io.yoink.youtube-input-sha256': 'youtube',
+  };
+  async function plan(tag, source, changes = {}, header = digest) {
+    const request = async url => {
+      if (url.includes('/token?')) return response({ token: 'fixture' });
+      if (url.endsWith('/manifests/' + tag)) return response({}, 404);
+      if (url.endsWith('/blobs/' + digest)) return response({ config: { Labels: { ...labels, ...changes } } });
+      assert(url.endsWith('/manifests/' + source));
+      const manifest = response({ config: { digest } });
+      manifest.headers.set('docker-content-digest', header);
+      return manifest;
+    };
+    return publicationPlan({ ...options, tag }, request);
+  }
+  const sha = `sha-${revision}`;
+  for (const [tag, source] of [[sha, args.tag], [args.tag, sha]]) {
+    assert.deepEqual(await plan(tag, source), { exists: false, reuse: digest });
+    for (const key of Object.keys(labels)) assert.equal((await plan(tag, source, { [key]: 'other' })).reuse, '');
+    await assert.rejects(plan(tag, source, {}, 'invalid'), /manifest digest/);
+  }
+  const missing = async url => url.includes('/token?') ? response({ token: 'fixture' }) : response({}, 404);
+  assert.deepEqual(await publicationPlan(options, missing), { exists: false, reuse: '' });
 });
 
 test('existing OCI image indexes are reusable only for the exact source commit', async () => {

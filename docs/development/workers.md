@@ -29,6 +29,8 @@ Ambient downloader configuration, plugins, arbitrary executable arguments, and b
 
 ## Local media tools
 
+The [runtime image](../../backend/Dockerfile) includes Deno and the yt-dlp EJS package for YouTube extraction. The [launcher](../../backend/crates/yoink-worker-launcher/src/main.rs) keeps Deno's cache outside the per-request workspace. Updating only the [YouTube services](../operations/youtube-services.md) does not update the extractor.
+
 FFmpeg and ffprobe run through fixed image-owned wrappers. They allow selected local protocols and demuxers, not network manifests.
 
 Adaptive VOD fixtures cover finite HLS MPEG-TS and separate-stream DASH. They do not establish arbitrary live-stream, encrypted-playback, or DRM support.

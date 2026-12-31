@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { checkDocumentation, exportWiki, headingIds, navigation, repositoryRoot, wikiPages } from './documentation.mjs';
+import { checkDocumentation, exportWiki, headingIds, navigation, publishedUrls, repositoryRoot, wikiPages } from './documentation.mjs';
 import { images } from './container-images.mjs';
 
 async function fixture(t) {
@@ -38,6 +38,7 @@ test('local targets and fragments are checked while fenced examples are ignored'
 });
 
 test('heading anchors handle repeated headings and ignore code fences', () => {
+  assert.deepEqual([...headingIds('## Product pages\n<a id="old-heading"></a>')], ['product-pages', 'old-heading']);
   assert.deepEqual([...headingIds('# Name\n## Name\n```md\n# Hidden\n```\n## A `code` name\n')], ['name', 'name-1', 'a-code-name']);
 });
 
@@ -142,6 +143,76 @@ test('publication documentation covers exactly the current image matrix', async 
   const document = await readFile(path.join(repositoryRoot, 'docs/operations/publication.md'), 'utf8');
   const documented = [...document.matchAll(/^\| `([^`]+)` \|/gm)].map((match) => match[1]).sort();
   assert.deepEqual(documented, images.map((image) => image.name).sort());
+});
+
+test('published paths, Wiki names and heading anchors stay reachable', async () => {
+  const saved = await readFile(path.join(repositoryRoot, 'docs/urls.txt'), 'utf8');
+  const current = await publishedUrls();
+  const index = new Map(current.trim().split('\n').map(line => {
+    const [source, slug, ...anchors] = line.split(' ');
+    return [source, { slug, anchors }];
+  }));
+  const git = (...args) => execFileSync('git', args, { cwd: repositoryRoot, encoding: 'utf8' });
+  const versions = git('rev-list', '-2', 'HEAD', '--', 'docs/urls.txt').trim().split('\n').filter(Boolean);
+  const prior = versions.map(rev => git('show', rev + ':docs/urls.txt'));
+  for (const line of new Set([saved, ...prior].flatMap(list => list.trim().split('\n')))) {
+    const [source, slug, ...anchors] = line.split(' ');
+    const page = index.get(source);
+    assert.equal(page?.slug, slug, 'Keep a forwarding page at ' + source);
+    for (const anchor of anchors) assert(page.anchors.includes(anchor), 'Keep an alias for ' + source + anchor);
+  }
+  assert.equal(current, saved, 'Review new URLs with node scripts/documentation.mjs urls');
+});
+
+test('public shell snippets parse and name real recipes; JSON is covered by the Rust wire test', async () => {
+  const recipes = new Set(['justfile', 'backend/justfile'].flatMap(file =>
+    execFileSync('just', ['--justfile', file, '--summary'], { cwd: repositoryRoot, encoding: 'utf8' }).trim().split(/\s+/)));
+  const json = [];
+  for (const { source } of (await navigation()).pages) {
+    const body = await readFile(path.join(repositoryRoot, source), 'utf8');
+    for (const [, language, code] of body.matchAll(/^```(\w*)\n([\s\S]*?)^```$/gm)) {
+      if (language === 'text' || language === 'mermaid') continue;
+      if (language === 'json') {
+        JSON.parse(code);
+        json.push(source);
+        continue;
+      }
+      assert.equal(language, 'sh', source + ': add a checker for this example');
+      execFileSync('bash', ['-n'], { input: code });
+      for (const [, name] of code.matchAll(/^just (?:(?:-f|--justfile) backend\/justfile )?([\w-]+)/gm)) {
+        assert(recipes.has(name), source + ': unknown recipe ' + name);
+      }
+    }
+  }
+  assert.deepEqual(json, ['docs/features/downloads/inline-search.md']);
+});
+
+test('Stats import entries cover the OpenAPI operations and link back to Learn', async () => {
+  const read = file => readFile(path.join(repositoryRoot, file), 'utf8');
+  const schema = JSON.parse(await read('backend/crates/yoink-http/src/configuration-openapi.json'));
+  const operations = Object.entries(schema.paths).filter(([url]) => url.startsWith('/api/v1/stats/import'))
+    .flatMap(([url, methods]) => Object.keys(methods).map(method => method.toUpperCase() + ' ' + url));
+  const reference = await read('docs/features/stats/import-api.md');
+  const entries = reference.split(/^## /m).slice(1);
+  const signatures = entries.map(entry => {
+    assert.match(entry, /\]\(\.\.\/\.\.\/learn\.md#[\w-]+\)/);
+    return entry.match(/^`([^`]+)`$/m)?.[1];
+  });
+  assert.deepEqual([...signatures].sort(), operations.sort());
+  const targets = new Map(signatures.map((operation, i) => {
+    const heading = entries[i].split('\n')[0];
+    return [operation, [...headingIds('## ' + heading)][0]];
+  }));
+  for (const file of ['docs/learn.md', 'docs/features/stats/import.md']) {
+    const guide = await read(file);
+    const prefix = file === 'docs/learn.md' ? 'features/stats/' : '';
+    for (const match of guide.matchAll(/`([^`\n]+)`/g)) {
+      const anchor = targets.get(match[1]);
+      if (!anchor) continue;
+      const link = '[' + match[0] + '](' + prefix + 'import-api.md#' + anchor + ')';
+      assert(guide.startsWith(link, match.index - 1), file + ': expected ' + link);
+    }
+  }
 });
 
 test('literal Rust documentation inputs remain tracked and readable after moves', async () => {

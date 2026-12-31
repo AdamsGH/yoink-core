@@ -338,8 +338,9 @@ mod tests {
             .enqueue(1, None, "stars_sync", now())
             .await
             .unwrap();
+        const JOB_DEADLINE: Duration = Duration::from_secs(2);
         if deadline {
-            runtime.config.job = Duration::from_millis(50);
+            runtime.config.job = JOB_DEADLINE;
             runtime.config.interval = Duration::from_millis(5);
             runtime.config.max_attempts = 3;
         }
@@ -356,7 +357,11 @@ mod tests {
                     .unwrap();
                 for attempt in 1..=3 {
                     let socket = listener.accept().await.unwrap();
-                    // Keep the real GitHub transport stalled until recovery is durable.
+                    // Expire only after the transport stalls. Database and socket setup
+                    // must not race a 50 ms wall-clock deadline on a loaded runner.
+                    tokio::time::pause();
+                    tokio::time::advance(JOB_DEADLINE + Duration::from_millis(1)).await;
+                    tokio::time::resume();
                     wait_for_job(
                         &storage,
                         first,
@@ -381,8 +386,7 @@ mod tests {
                         "external operation failed"
                     );
                     drop(socket);
-                    // Advance only persisted retry eligibility, not the production
-                    // retry delay or wall clock, to keep this regression fast.
+                    // Retry eligibility uses wall time, independent of Tokio's clock.
                     yoink_db::query("UPDATE inbox_jobs SET available_at=? WHERE id=?")
                         .bind(now())
                         .bind(first)
@@ -438,7 +442,9 @@ mod tests {
             };
             tokio::select! {
                 result = &mut future => panic!("worker ended early: {result:?}"),
-                result = tokio::time::timeout(Duration::from_secs(5), exercise) => result.unwrap(),
+                result = tokio::time::timeout(3 * JOB_DEADLINE + Duration::from_secs(10), exercise) => {
+                    result.expect("stalled jobs must exhaust retries and the next job must finish")
+                },
             }
             cancel.cancel();
         } else {

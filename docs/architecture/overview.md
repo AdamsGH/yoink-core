@@ -16,7 +16,7 @@ Yoink uses one Rust process for the Telegram bot, HTTP API, and product services
 | `yoink-executor` and `yoink-worker-protocol` | Confined worker launch, bounded messages, and artifact validation. |
 | `yoink-i18n` | Embedded English and Russian Telegram messages. |
 
-The crate manifests under [backend/crates](../../backend/crates/) define dependency boundaries. Plugin repositories supply frontend pages and retained Python reference code. They are not independent services in the native deployment.
+The crate manifests under [backend/crates](../../backend/crates/) define dependency boundaries. [Product pages](frontend.md) ship in the same repository and use the native API.
 
 ## Request flow
 

@@ -160,10 +160,6 @@ check-secrets:
 test-secrets:
     node --test scripts/ci/secrets.test.mjs
 
-# Usage: just lint                  full repo (src + plugins)
-#        just lint --fix            autofix both trees
-#        just lint src/yoink        scope to a path
-# Full ruff lint inside a throwaway container. Forwards args to ruff.
 lint:
     just --justfile backend/justfile lint
 
@@ -176,27 +172,27 @@ verify-py *args="src/tests":
     just lint-py
     just test-legacy {{args}}
 
-# Translation coverage and regression tests across core + plugin frontends.
+# Translation coverage and regression tests across the shell and product pages.
 verify-i18n:
     cd frontend && npm run test:i18n && npm run check:i18n
 
 test-inbox-frontend:
-    node --test plugins/yoink-inbox/frontend/tests/frontend.test.mjs
+    node --test frontend/products/inbox/tests/frontend.test.mjs
 
 test-insight-frontend:
-    node --test plugins/yoink-insight/frontend/tests/*.test.mjs
+    node --test frontend/products/insight/tests/*.test.mjs
 
 test-downloader-frontend:
-    node --test plugins/yoink-dl/frontend/tests/settings.test.mjs
+    node --test frontend/products/dl/tests/settings.test.mjs
 
 test-stats-frontend:
-    node --test plugins/yoink-stats/frontend/tests/*.test.mjs
+    node --test frontend/products/stats/tests/*.test.mjs
 
 # Audit production and build dependencies. Registry failures block verification.
 audit-fe:
     cd frontend && npm run audit:deps
 
-# Frontend verify: dependency audit, translations, plugin regressions and tsc.
+# Frontend verify: dependency audit, translations, product regressions and tsc.
 verify-fe *args="":
     just audit-fe
     just verify-i18n
@@ -209,10 +205,16 @@ verify-fe *args="":
 # Native backend, deployment contracts and frontend verification.
 verify:
     just check-secrets
+    just --justfile backend/justfile test-media-fixtures
+    just verify-source
+
+# CI runs the history scan before npm install and the browser suite in its own job.
+verify-source:
     just test-secrets
     just test-ci-local
+    node --test browser-extension/*.test.mjs
     just test-docs
-    just --justfile backend/justfile verify
+    just --justfile backend/justfile verify-source
     node --test scripts/test-native-deployment.mjs
     just test-publication
     just verify-fe
@@ -230,14 +232,10 @@ test-publication:
     node --test scripts/container-images.test.mjs scripts/registry-image.test.mjs
     node --check scripts/test-container-image.mjs
 
-# Verify committed HEAD with public submodule remotes, not uncommitted changes.
+# Verify committed HEAD in a new checkout.
 test-clean-checkout:
     node scripts/test-clean-checkout.mjs
 
-# Run tests inside a container against yoink_test DB in the existing postgres.
-# Usage: just test [path]
-# The default is the core suite. Plugin directories without tests are not valid
-# pytest targets and are intentionally not used as the default.
 test:
     just --justfile backend/justfile test
 
@@ -252,7 +250,6 @@ test-legacy *args="src/tests":
     docker run --rm \
         --network yoink \
         -v "$(pwd)/src:/app/src:ro" \
-        -v "$(pwd)/plugins:/app/plugins:ro" \
         -v "$(pwd)/pyproject.toml:/app/pyproject.toml:ro" \
         yoink/yoink:latest \
         sh -c '
@@ -302,7 +299,7 @@ dev:
     echo "Starting Vite dev server at http://localhost:5173"
     cd frontend && npm run dev
 
-# Install host-side node_modules + plugin symlinks for local Vite dev.
+# Install host-side node_modules for local Vite dev.
 setup-dev:
     @scripts/dev-setup.sh
 
@@ -340,26 +337,8 @@ shadcn *args="":
         sh -c "npm install -g shadcn@latest 2>/dev/null; npx shadcn {{args}}"
     sudo chown -R "$(id -u):$(id -g)" frontend/src/components/ui frontend/package.json frontend/package-lock.json 2>/dev/null || true
 
-# ----------------------------------------------------------------------
-# Submodules / git
-# ----------------------------------------------------------------------
-
-# Show git log across core + all plugin submodules
 log *args="--oneline -20":
-    #!/usr/bin/env bash
-    echo "=== core ==="
     git log {{args}}
-    for p in plugins/*/; do
-        [ -d "$p/.git" ] || continue
-        echo "=== $p ==="
-        git -C "$p" log {{args}}
-    done
 
-# Pull latest for core and all submodules
 pull:
     git pull
-    git submodule update --remote --merge
-
-# Show submodule status
-submodules:
-    git submodule status

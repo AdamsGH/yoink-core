@@ -16,14 +16,12 @@ cd "$(git rev-parse --show-toplevel)"
 
 if ! docker image inspect yoink/yoink:latest >/dev/null 2>&1; then
     echo "[verify-host] yoink/yoink:latest not built yet; skipping smoke checks."
-    echo "[verify-host] First build will run lint inside the image anyway."
     exit 0
 fi
 
 docker run --rm \
     -v "$(pwd)/src:/app/src:ro" \
-    -v "$(pwd)/plugins:/app/plugins:ro" \
     -v "$(pwd)/pyproject.toml:/app/pyproject.toml:ro" \
     -w /app \
     yoink/yoink:latest \
-    sh -c "uv pip install --system ruff -q && ruff check --no-cache --select E9,F821,F822,F823,F9 src plugins"
+    sh -c "uv pip install --system ruff -q && ruff check --no-cache --select E9,F821,F822,F823,F9 src"

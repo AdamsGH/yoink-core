@@ -20,14 +20,14 @@
       "@/*":           ["./src/*"],
       "@core/*":       ["./src/*"],
       "@core-root/*":  ["./*"],
-      "@dl/*":         ["../plugins/yoink-dl/frontend/src/*"],
-      "@dl-root/*":    ["../plugins/yoink-dl/frontend/*"],
-      "@stats/*":      ["../plugins/yoink-stats/frontend/src/*"],
-      "@stats-root/*": ["../plugins/yoink-stats/frontend/*"],
-      "@insight/*":      ["../plugins/yoink-insight/frontend/src/*"],
-      "@insight-root/*": ["../plugins/yoink-insight/frontend/*"],
-      "@inbox/*":        ["../plugins/yoink-inbox/frontend/src/*"],
-      "@inbox-root/*":   ["../plugins/yoink-inbox/frontend/*"],
+      "@dl/*":         ["./products/dl/src/*"],
+      "@dl-root/*":    ["./products/dl/*"],
+      "@stats/*":      ["./products/stats/src/*"],
+      "@stats-root/*": ["./products/stats/*"],
+      "@insight/*":      ["./products/insight/src/*"],
+      "@insight-root/*": ["./products/insight/*"],
+      "@inbox/*":        ["./products/inbox/src/*"],
+      "@inbox-root/*":   ["./products/inbox/*"],
       "@ui":               ["./src/components/ui"],
       "@app":              ["./src/components/app"]
     }
@@ -35,14 +35,7 @@
   "include": [
     "src",
     "vite.config.ts",
-    "../plugins/yoink-dl/frontend/**/*.ts",
-    "../plugins/yoink-dl/frontend/**/*.tsx",
-    "../plugins/yoink-stats/frontend/**/*.ts",
-    "../plugins/yoink-stats/frontend/**/*.tsx",
-    "../plugins/yoink-insight/frontend/**/*.ts",
-    "../plugins/yoink-insight/frontend/**/*.tsx",
-    "../plugins/yoink-inbox/frontend/**/*.ts",
-    "../plugins/yoink-inbox/frontend/**/*.tsx"
+    "products"
   ],
   "compileOnSave": false
 }

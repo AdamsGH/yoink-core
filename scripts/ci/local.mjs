@@ -35,6 +35,19 @@ export async function imageWasAbsent(docker, reference) {
   }
 }
 
+// act decorates both streams. Strip decorations only from displayed and saved
+// diagnostics, not the Docker responses consumed by the controller.
+export function plainLog(text) {
+  return text.replace(/[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\uFE0F\u20E3\u200D]+/gu, '');
+}
+
+export function failureSummary(output, stderr) {
+  // act writes test failures to stdout. Its stderr can end with unrelated browser diagnostics.
+  const failed = plainLog(output).split('\n').filter(line =>
+    /\| (?:test .* \.\.\. FAILED$|thread .* panicked at |not ok |error: )|Failure - Main /.test(line));
+  return (failed.length ? failed.slice(-8).join('\n') : stderr).slice(-2000);
+}
+
 export function resilientOutput(stream) {
   // File logging and cleanup must survive an output consumer closing the pipe.
   let closed = false;
@@ -218,7 +231,8 @@ export async function main() {
   let logError;
   let logReady = false;
   const writeOutput = resilientOutput(process.stdout);
-  const log = chunk => {
+  const log = raw => {
+    const chunk = plainLog(raw);
     writeOutput(chunk);
     tail = Buffer.concat([tail, Buffer.from(chunk)]).subarray(-LOG_LIMIT);
     if (!logReady) return;
@@ -235,8 +249,8 @@ export async function main() {
     let stderr = '';
     let inputError;
     const timer = setTimeout(() => child.kill('SIGKILL'), cleaning ? 120000 : 90 * 60 * 1000);
-    child.stdout.on('data', chunk => { output = (output + chunk).slice(-LOG_LIMIT); log(chunk); });
-    child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-LOG_LIMIT); log(chunk); });
+    child.stdout.setEncoding('utf8').on('data', chunk => { output = (output + chunk).slice(-LOG_LIMIT); log(chunk); });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-LOG_LIMIT); log(chunk); });
     child.once('error', reject);
     if (input) {
       input.on('error', error => { inputError = error; child.kill('SIGTERM'); });
@@ -249,7 +263,7 @@ export async function main() {
       input?.destroy();
       if (logError && !cleaning) reject(logError);
       else if (code === 0 && !inputError) resolve(output.trim());
-      else reject(Object.assign(new Error(`${command} failed (${signal ?? code}): ${inputError?.message ?? stderr.slice(-2000)}`), { stderr }));
+      else reject(Object.assign(new Error(`${command} failed (${signal ?? code}): ${inputError?.message ?? failureSummary(output, stderr)}`), { stderr }));
     });
   });
   const docker = (args, input) => run('docker', ['--host', HOST_SOCKET, '--config', env.DOCKER_CONFIG, ...args], input);
@@ -314,5 +328,5 @@ export async function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch(error => { console.error(error.message); process.exitCode ||= 1; });
+  main().catch(error => { console.error(plainLog(error.message)); process.exitCode ||= 1; });
 }

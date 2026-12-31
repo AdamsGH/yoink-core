@@ -11,7 +11,7 @@ The Mini App provides item views, categories, rules, folders, Stars, and team in
 3. Organize items or Stars in local folders.
 4. Request an explicit remote action when GitHub changes are required.
 
-Native durable jobs run ingestion and classification. The active deployment does not use ARQ or the retained Python JobQueue.
+Native durable jobs run ingestion and classification.
 
 ## Access
 

@@ -30,6 +30,7 @@ export function headingIds(source) {
     for (let suffix = 1; ids.has(id); suffix++) id = `${base}-${suffix}`;
     ids.add(id);
   }
+  for (const [, alias] of prose(source).matchAll(/^<a (?:id|name)="([\w-]+)"><\/a>$/gm)) ids.add(alias);
   return ids;
 }
 
@@ -81,7 +82,7 @@ export async function navigation(root = repositoryRoot) {
 export async function checkDocumentation(root = repositoryRoot, files) {
   await navigation(root);
   files ??= [...new Set([
-    ...execFileSync('git', ['ls-files', '--recurse-submodules', '--', '*.md'], { cwd: root, encoding: 'utf8' }).trim().split('\n'),
+    ...execFileSync('git', ['ls-files', '--', '*.md'], { cwd: root, encoding: 'utf8' }).trim().split('\n'),
     ...execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', '*.md'], { cwd: root, encoding: 'utf8' }).trim().split('\n'),
   ].filter(Boolean))];
   let checked = 0;
@@ -108,6 +109,16 @@ export async function checkDocumentation(root = repositoryRoot, files) {
   }
   if (errors.length) throw new AggregateError(errors, errors.map((error) => error.message).join('\n'));
   return { pages, links: checked };
+}
+
+export async function publishedUrls(root = repositoryRoot) {
+  const { pages } = await navigation(root);
+  const lines = [];
+  for (const { source, slug } of pages) {
+    const anchors = headingIds(await readFile(path.join(root, source), 'utf8'));
+    lines.push([source, slug, ...[...anchors].map(id => '#' + id)].join(' '));
+  }
+  return lines.sort().join('\n') + '\n';
 }
 
 export async function wikiPages(root = repositoryRoot) {
@@ -200,10 +211,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const result = await checkDocumentation();
     await wikiPages();
     console.log(`Documentation: ${result.links} local links checked in ${result.pages} pages; Wiki navigation valid.`);
+  } else if (command === 'urls' && !destination) {
+    process.stdout.write(await publishedUrls());
   } else if (command === 'wiki' && destination) {
     await checkDocumentation();
     console.log(`Wiki: ${await exportWiki(destination)} pages exported to ${path.resolve(destination)}.`);
   } else {
-    throw new Error('Usage: node scripts/documentation.mjs check | wiki OUTPUT_DIRECTORY');
+    throw new Error('Usage: node scripts/documentation.mjs check | urls | wiki OUTPUT_DIRECTORY');
   }
 }

@@ -4,7 +4,7 @@ Status: superseded for the Rust runtime by [decision 0003](0003-native-turso-run
 
 ## Historical context
 
-The Python backend and plugins share an Alembic chain. The original Rust design added durable operation state to PostgreSQL under a separate `yoink_runtime` schema, with SQLx migrations and role-separated legacy/runtime access. This avoided competing migration ownership for legacy tables.
+The Python services shared an Alembic chain. The original Rust design added durable operation state to PostgreSQL under a separate `yoink_runtime` schema, with SQLx migrations and role-separated legacy/runtime access. This avoided competing migration ownership for legacy tables.
 
 ## Historical decision
 

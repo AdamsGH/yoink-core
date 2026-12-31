@@ -128,31 +128,6 @@ services:
       start_period: 15s
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).read()"]
 
-  yoink-arq-worker:
-    profiles: [legacy]
-    image: yoink/yoink:latest
-    container_name: yoink-arq-worker
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-    restart: unless-stopped
-    env_file: .env
-    command: ["python", "-m", "arq", "yoink_inbox.worker.WorkerSettings"]
-    depends_on:
-      yoink-postgres:
-        condition: service_healthy
-      yoink-redis:
-        condition: service_healthy
-    networks:
-      - yoink
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    logging:
-      driver: local
-      options:
-        max-size: "100M"
-        max-file: "3"
-
   yoink-frontend:
     image: yoink/frontend:latest
     container_name: yoink-frontend

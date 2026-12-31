@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SCANNER_IMAGE = 'zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f';
-export const REPOSITORIES = ['.', 'plugins/yoink-dl', 'plugins/yoink-insight', 'plugins/yoink-music', 'plugins/yoink-stats'];
+export const REPOSITORIES = ['.'];
 const project = fileURLToPath(new URL('../../', import.meta.url));
 
 export function scannerArgs(metadata, config = path.join(project, '.gitleaks.toml'), ignore = path.join(project, '.gitleaksignore')) {
@@ -27,7 +27,7 @@ function repositoryMetadata(repository) {
   assert(!result.error && result.status === 0, 'Secret scanner could not resolve repository metadata.');
   const [directory, common, shallow, top] = result.stdout.trim().split('\n');
   assert(directory && common, 'Secret scanner received incomplete repository metadata.');
-  assert(top && realpathSync(top) === realpathSync(repository), 'Secret scanner target is not a repository root. Initialize the submodule before scanning.');
+  assert(top && realpathSync(top) === realpathSync(repository), 'Secret scanner target is not a repository root.');
   assert(shallow === 'false', 'Full Git history is required for secret scanning. Fetch the complete repository history.');
   return { directory, common };
 }

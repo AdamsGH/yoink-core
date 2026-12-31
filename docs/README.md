@@ -1,12 +1,34 @@
 # Documentation
 
-Yoink runs a Rust bot and HTTP API with a React Mini App. Native Turso stores application state. The server supervises confined workers for media and content processing.
+## Quick starts
+
+On a new host, complete [installation](operations/installation.md#prerequisites). Choose [source builds](operations/installation.md#build-from-source) or [published images](operations/installation.md#use-published-images). For an existing instance, use [deployment and rollback](operations/deployment.md#upgrade-the-backend) instead.
+
+### Telegram
+
+In a group with [Stats access](features/stats.md#access), send the following [command](features/stats.md#commands) to list up to ten participants by message count:
+
+```text
+/stats counts -n 10
+```
+
+### Mini App
+
+Open the [Mini App](learn.md#telegram-and-the-mini-app) through Telegram. Select **Chat Stats**, open the same group and choose a reporting period. To add older messages, [import chat history](features/stats/import.md).
+
+### HTTP
+
+On the Compose host, run the [startup checks](operations/installation.md#check-startup). Expect HTTP 200 from readiness and the running bundle version from the [system endpoint](architecture/api.md#health-and-metrics).
+
+## Learn
+
+[Follow a request](learn.md) from Telegram to the database. See how access, saved messages and search results relate.
 
 ## Use Yoink
 
 - [Downloads](features/downloads/README.md): commands, settings, cookies, history, and content rules.
 - [Music](features/music.md): provider links, cards, and optional audio.
-- [Stats](features/stats.md): group analytics, commands, and access.
+- [Stats](features/stats.md): group analytics, commands, [chat imports](features/stats/import.md) and the [import API](features/stats/import-api.md).
 - [Insight](features/insight/README.md): summaries, prompts, and AI configuration.
 - [Inbox](features/inbox/README.md): saved items, classification, and GitHub Stars.
 

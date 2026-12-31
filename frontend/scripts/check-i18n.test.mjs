@@ -138,17 +138,17 @@ test('checks asserted and parenthesized literal keys rather than skipping them',
   }
 });
 
-test('checks core and plugin root manifests as well as plugin source pages', () => {
+test('checks core and product root manifests as well as product source pages', () => {
   const f = fixture();
   try {
     fs.writeFileSync(path.join(f.root, 'frontend/manifest.tsx'), "const item = { 'i18nKey': 'nav.core' }");
-    const pluginRoot = path.join(f.root, 'plugins/example/frontend');
-    fs.mkdirSync(path.join(pluginRoot, 'src'), { recursive: true });
-    fs.writeFileSync(path.join(pluginRoot, 'manifest.tsx'), "const item = { i18nKey: 'nav.plugin' }");
-    fs.writeFileSync(path.join(pluginRoot, 'src/Page.tsx'), "t('plugin.title')");
+    const productRoot = path.join(f.root, 'frontend/products/example');
+    fs.mkdirSync(path.join(productRoot, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(productRoot, 'manifest.tsx'), "const item = { i18nKey: 'nav.product' }");
+    fs.writeFileSync(path.join(productRoot, 'src/Page.tsx'), "t('product.title')");
     const { errors, sourceKeys } = f.run();
     assert.equal(errors.length, 6);
-    assert.deepEqual(sourceKeys.map(({ key }) => key).sort(), ['nav.core', 'nav.plugin', 'plugin.title']);
+    assert.deepEqual(sourceKeys.map(({ key }) => key).sort(), ['nav.core', 'nav.product', 'product.title']);
   } finally {
     f.cleanup();
   }
