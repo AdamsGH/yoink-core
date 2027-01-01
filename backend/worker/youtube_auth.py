@@ -5,7 +5,6 @@ import os
 import socket
 import time
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
 from urllib.parse import urlsplit
 from failures import MediaFailure
 
@@ -76,6 +75,7 @@ def call(endpoint, payload, timeout, limit, output=None):
                 data.extend(chunk)
             else:
                 output.write(chunk)
+                deadline = time.monotonic() + timeout
         if length and count != int(length):
             raise MediaFailure("invalid_media")
         if not count:

@@ -891,7 +891,8 @@ impl DownloadService {
                         Err(error) => {
                             child_cancel.cancel();
                             drop(heartbeat);
-                            return self.finish_executor_error(&claim, error, shutdown.is_cancelled()).await;
+                            let progress = *progress_rx.borrow();
+                            return self.finish_executor_error(&claim, error, progress, shutdown.is_cancelled()).await;
                         }
                     },
                     event = heartbeat_rx.recv() => {
@@ -1461,6 +1462,7 @@ impl DownloadService {
         &self,
         claim: &Claim,
         error: ExecutorError,
+        progress: Option<yoink_executor::WorkerProgress>,
         global_shutdown: bool,
     ) -> Result<(), DownloadError> {
         if error == ExecutorError::Cancelled {
@@ -1493,6 +1495,7 @@ impl DownloadService {
             operation_id = %claim.operation_id,
             attempt = claim.attempt,
             failure = ?error,
+            ?progress,
             retryable,
             "media attempt failed"
         );

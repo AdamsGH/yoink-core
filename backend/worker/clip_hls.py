@@ -47,7 +47,7 @@ def _read(dl, url: str, headers: dict, maximum: int) -> tuple[bytes, str]:
 
 
 def download(info, clips, workspace: Path, dl, options, mode, maximum, total_maximum,
-             ffmpeg, args_for, run, timeout):
+             ffmpeg, args_for, run, timeout, progress=None):
     tracks = info.get('requested_formats') or [info]
     if len(tracks) not in (1, 2) or any(t.get('protocol') != 'm3u8_native' for t in tracks):
         raise MediaFailure('unsupported_source')
@@ -69,7 +69,7 @@ def download(info, clips, workspace: Path, dl, options, mode, maximum, total_max
             path = workspace / f'.range-{index}-{track_index}.ts'
             size = 0
             with path.open('wb') as handle:
-                for url, _ in chosen:
+                for part, (url, _) in enumerate(chosen, 1):
                     remaining = min(maximum - size, total_maximum - transferred)
                     if remaining <= 0:
                         raise MediaFailure('resource_limit')
@@ -79,6 +79,9 @@ def download(info, clips, workspace: Path, dl, options, mode, maximum, total_max
                     handle.write(body)
                     size += len(body)
                     transferred += len(body)
+                    if progress:
+                        fraction = (track_index + part / len(chosen)) / len(tracks)
+                        progress(70 * (index + fraction) / len(clips))
             inputs.append(path)
             offsets.append(clip['start_seconds'] - chosen[0][1])
         extension = ({'best': 'm4a', 'aac': 'm4a', 'mp3': 'mp3', 'opus': 'opus'}[options.get('audio_codec', 'best')]
@@ -91,6 +94,8 @@ def download(info, clips, workspace: Path, dl, options, mode, maximum, total_max
             insertion = command.index('-ss')
             command[insertion:insertion] = ['-itsoffset', str(offsets[0] - offsets[1]), '-i', str(inputs[1]),
                                              '-map', '0:v:0', '-map', '1:a:0']
+        if progress and index + 1 == len(clips):
+            progress(75)
         run(command, timeout, 64 * 1024)
         if output.stat().st_size > maximum:
             raise MediaFailure('resource_limit')

@@ -135,6 +135,13 @@ if (mode.startsWith("music-")) {
   process.stdout.write('{"version":');
 } else if (mode === "stdin-stall") {
   await new Promise(() => {});
+} else if (["growing", "advancing", "stale"].includes(mode)) {
+  for (let i = 1; i <= 6; i++) {
+    if (mode === "growing") await fs.appendFile("partial", "x");
+    else emit({ type: "progress", percent: mode === "advancing" ? i : 1, stage: "fetching" });
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }
+  emit(await artifactEvent("media.mp4"));
 } else if (mode === "progress") {
   emit({ type: "progress", percent: 50, stage: "processing" });
   emit(await artifactEvent("media.mp4"));

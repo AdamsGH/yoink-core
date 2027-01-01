@@ -186,6 +186,7 @@ app.post('/download', async (req, res) => {
     }
 
     ctx.check();
+    ctx.watchResponse(res.socket);
     await ctx.run(new Promise((resolve, reject) => res.sendFile(filePath, { root: '/' }, (err) => err ? reject(err) : resolve())));
 
   } catch (err) {

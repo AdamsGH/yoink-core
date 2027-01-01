@@ -162,14 +162,8 @@ impl MusicService {
         let artifact = if let Some(id) = cached {
             MusicAudioArtifact::Cached(id)
         } else {
-            let artifacts = timeout(
-                self.settings.audio_timeout,
-                self.audio_sources(track, cancel.clone()),
-            )
-            .await
-            .map_err(|_| MusicError::SourceUnavailable)
-            .and_then(|r| r);
-            let artifacts = match artifacts {
+            // Each lookup has its own deadline; the audio worker supervises transfer progress.
+            let artifacts = match self.audio_sources(track, cancel.clone()).await {
                 Ok(a) => a,
                 Err(error) => {
                     self.audio_log(

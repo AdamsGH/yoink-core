@@ -38,15 +38,27 @@ def _bounded_output(command: list[str], timeout: int, output_limit: int = 64 * 1
         )
         assert process.stdout is not None and process.stderr is not None
         captured = {process.stdout: bytearray(), process.stderr: bytearray()}
+        destination = Path(command[-1]) if Path(command[0]).name == "ffmpeg" else None
+        peak_bytes = 0
         deadline = time.monotonic() + timeout
         with selectors.DefaultSelector() as selector:
             for stream in captured:
                 selector.register(stream, selectors.EVENT_READ)
             while selector.get_map():
                 remaining = deadline - time.monotonic()
+                if destination is not None:
+                    # FFmpeg is quiet even while writing. Log traffic is not progress.
+                    try:
+                        size = destination.stat().st_size
+                    except FileNotFoundError:
+                        size = 0
+                    if size > peak_bytes:
+                        peak_bytes = size
+                        deadline = time.monotonic() + timeout
+                        remaining = timeout
                 if remaining <= 0:
-                    raise MediaFailure("processing_failed")
-                for key, _ in selector.select(remaining):
+                    raise MediaFailure("media_timeout")
+                for key, _ in selector.select(min(remaining, 1) if destination is not None else remaining):
                     stream = key.fileobj
                     chunk = os.read(stream.fileno(), min(8192, output_limit + 1 - len(captured[stream])))
                     if not chunk:
@@ -56,11 +68,13 @@ def _bounded_output(command: list[str], timeout: int, output_limit: int = 64 * 1
                     if len(captured[stream]) > output_limit:
                         raise MediaFailure("processing_failed")
         remaining = deadline - time.monotonic()
-        if remaining <= 0 or process.wait(timeout=remaining) != 0:
+        if process.wait(timeout=max(0, remaining)) != 0:
             raise MediaFailure("processing_failed")
         return bytes(captured[process.stdout])
     except MediaFailure:
         raise
+    except subprocess.TimeoutExpired as exc:
+        raise MediaFailure("media_timeout") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise MediaFailure("processing_failed") from exc
     finally:
@@ -107,7 +121,6 @@ def playlist_indices(playlist: dict[str, int | None] | None) -> list[int] | None
 
 def _format_expression(mode: str, options: dict[str, Any]) -> str:
     height = f"[height<=?{options['max_height']}]" if options.get("max_height") else ""
-    container = options.get("container", "mp4")
     video = options.get("video_codec", "h264")
     audio = options.get("audio_codec", "best")
     if mode == "audio":
@@ -581,7 +594,7 @@ def download_media(request: dict[str, Any], settings: Any,
                                     info = range_downloader.extract_info(request["source_url"], download=False)
                                     metadata.add(info)
                                     ranged_sources = download(info, clips, workspace, range_downloader, options, mode,
-                                                              max_bytes, max_total, ffmpeg, _ffmpeg_args, _bounded_output, timeout)
+                                                              max_bytes, max_total, ffmpeg, _ffmpeg_args, _bounded_output, timeout, emit_progress)
                                 clips = []
                                 return_code = 0
                         else:

@@ -24,16 +24,33 @@ export function config(env = process.env) {
 
 export function job(config) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), config.deadlineMs);
+  let outputProgress;
+  const timer = setTimeout(() => {
+    if (outputProgress) {
+      let size;
+      try { size = outputProgress.read(); }
+      catch { controller.abort(); return; }
+      if (size > outputProgress.peak) {
+        outputProgress.peak = size;
+        timer.refresh();
+        return;
+      }
+    }
+    controller.abort();
+  }, config.deadlineMs);
   let bytes = 0;
   return {
     signal: controller.signal,
     abort: () => controller.abort(),
     dispose: () => clearTimeout(timer),
     check() { controller.signal.throwIfAborted(); },
+    watchResponse(socket) {
+      outputProgress = { read: () => socket.bytesWritten, peak: socket.bytesWritten };
+    },
     account(n, fileBytes) {
       bytes += n;
       if (fileBytes > config.maxFileBytes || bytes > config.maxScratchBytes) throw new Error('byte limit');
+      if (n > 0) timer.refresh();
     },
     fetch: (input, init = {}) => fetch(input, { ...init, signal: init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal }),
     async run(promise) {
@@ -57,6 +74,7 @@ export function job(config) {
     async ffmpeg(args, output) {
       this.check();
       if (bytes >= config.maxScratchBytes) throw new Error('byte limit');
+      outputProgress = { read: () => statSync(output).size, peak: 0 };
       // ffmpeg's own output ceiling prevents an unbounded output between polls.
       const proc = spawn('ffmpeg', ['-nostdin', '-filter_threads', '1', ...args.slice(0, -1), '-threads', '1', '-fs', String(Math.min(config.maxFileBytes, config.maxScratchBytes - bytes)), args.at(-1)], { stdio: 'ignore' });
       let killTimer;
@@ -76,6 +94,7 @@ export function job(config) {
         // Reaching -fs may mean ffmpeg silently truncated the output.
         if (size >= config.maxFileBytes || bytes >= config.maxScratchBytes) throw new Error('byte limit');
       } finally {
+        outputProgress = undefined;
         clearTimeout(killTimer);
         controller.signal.removeEventListener('abort', abort);
       }

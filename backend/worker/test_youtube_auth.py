@@ -57,6 +57,23 @@ class Tests(unittest.TestCase):
         with guard_context((), ()):
             self.assertEqual(youtube_auth.call('/download', {}, 2, 100), b'synthetic-media')
 
+    def test_streamed_bytes_renew_download_deadline(self):
+        with patch.object(youtube_auth, 'UnixHTTP') as client, patch.object(youtube_auth, 'time') as clock:
+            response = client.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = None
+            chunks = iter([b'abc', b'def', b''])
+            clock.monotonic.return_value = 0
+
+            def read_chunk(_limit):
+                clock.monotonic.return_value += 1
+                return next(chunks)
+
+            response.read1.side_effect = read_chunk
+            output = io.BytesIO()
+            youtube_auth.call('/download', {}, 2, 100, output)
+            self.assertEqual(output.getvalue(), b'abcdef')
+
     def test_overflow_stops_stream(self):
         with self.assertRaises(MediaFailure) as error:
             youtube_auth.call('/download', {}, 2, 3, io.BytesIO())

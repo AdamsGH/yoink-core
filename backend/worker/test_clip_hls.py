@@ -42,6 +42,7 @@ class ClipHlsTests(unittest.TestCase):
         manifest = b'#EXTM3U\n#EXTINF:6,\na.ts\n#EXTINF:6,\nb.ts\n#EXTINF:6,\nc.ts\n#EXT-X-ENDLIST\n'
         urls = []
         commands = []
+        progress = []
         def read(downloader, url, headers, maximum):
             urls.append(url)
             if '/audio/' in url:
@@ -64,7 +65,8 @@ class ClipHlsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch('clip_hls._read', side_effect=read):
             workspace = Path(directory)
             outputs = download({'requested_formats': tracks}, [{'start_seconds': 7, 'end_seconds': 13}],
-                               workspace, object(), {}, 'video', 1024, 2048, 'ffmpeg', _ffmpeg_args, run, 10)
+                               workspace, object(), {}, 'video', 1024, 2048, 'ffmpeg', _ffmpeg_args, run, 10, progress.append)
+            self.assertEqual(progress, [17.5, 35, 52.5, 70, 75])
             self.assertEqual([p.read_bytes() for p in outputs], [b'output'])
             self.assertFalse(list(workspace.glob('.range-*')))
         self.assertEqual(len(commands), 1)

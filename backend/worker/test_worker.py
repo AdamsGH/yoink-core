@@ -108,6 +108,20 @@ class ProtocolAndSettingsTests(unittest.TestCase):
             with self.subTest(expected=expected):
                 self.assertEqual(main._classify_error(DownloadError(message)), expected)
 
+    def test_ffmpeg_output_growth_not_elapsed_time_or_log_noise(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory) / "ffmpeg"
+            target = Path(directory) / "result"
+            tool.write_text('#!/bin/sh\nfor i in 1 2 3 4 5; do echo x >> "$1"; sleep 0.3; done\n')
+            tool.chmod(0o755)
+            media_engine._bounded_output([str(tool), str(target)], 1)
+            self.assertEqual(target.read_bytes(), b"x\n" * 5)
+            tool.write_text('#!/bin/sh\nwhile :; do echo noise >&2; sleep 0.1; done\n')
+            target.unlink()
+            with self.assertRaises(media_engine.MediaFailure) as error:
+                media_engine._bounded_output([str(tool), str(target)], 1)
+            self.assertEqual(error.exception.failure_class, "media_timeout")
+
     def test_ffprobe_output_limit_and_timeout_kill_and_reap_child(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

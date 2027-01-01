@@ -76,6 +76,24 @@ test('disconnect cancels upstream stream and releases scratch and admission slot
     assert.equal((await call('/info', {})).status, 400);
   }, { deadlineMs: 2000 }, async () => ({ getBasicInfo: async () => ({ basic_info: { title: 'Fixture' }, download: async () => new ReadableStream({ cancel() { cancelled = true; } }) }) }));
 });
+test('download renews the idle limit for each nonempty chunk', async () => {
+  await fixture(async ({ call }) => {
+    const response = await call();
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'media'.repeat(6));
+  }, { deadlineMs: 200 }, async () => ({
+    getBasicInfo: async () => ({
+      basic_info: { title: 'Fixture' },
+      download: async () => new ReadableStream({
+        async start(controller) {
+          for (let i = 0; i < 6; i++) { controller.enqueue(Buffer.from('media')); await sleep(60); }
+          controller.close();
+        },
+      }),
+    }),
+  }));
+});
+
 test('stream writer handles backpressure and never buffers whole input', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'youtubei-stream-')); const ctx = job({ ...config(), deadlineMs: 2000 });
   try {

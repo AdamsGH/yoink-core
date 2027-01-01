@@ -21,6 +21,7 @@ http.createServer = function (listener) {
     if (active >= limit) { res.writeHead(503).end(); return; }
     active++;
     const timer = setTimeout(() => { req.destroy(); res.destroy(); }, deadline);
+    res[Symbol.for('yoink.youtube_auth.download_progress')] = () => timer.refresh();
     try { await listener(req, res); }
     finally {
       clearTimeout(timer);

@@ -44,7 +44,19 @@ const server = http.createServer(async (req, res) => {
     // Credentials are immutable after admission. Reject sidecar token rotation.
     if (upstream.status !== 200 || upstream.headers.has('x-updated-tokens')) throw new Error('upstream rejected');
     res.writeHead(200, { 'Content-Type': route[1] === '/download' ? 'application/octet-stream' : 'application/json' });
-    await pipeline(upstream.body, res);
+    if (route[1] === '/download') {
+      await pipeline(upstream.body, async function* (source) {
+        for await (const chunk of source) {
+          if (chunk.length) {
+            timer.refresh();
+            res[Symbol.for('yoink.youtube_auth.download_progress')]?.();
+          }
+          yield chunk;
+        }
+      }, res);
+    } else {
+      await pipeline(upstream.body, res);
+    }
   } catch {
     if (!res.headersSent) res.writeHead(502).end(); else res.destroy();
   } finally { clearTimeout(timer); }

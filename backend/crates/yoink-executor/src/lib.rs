@@ -106,6 +106,7 @@ pub struct ExecutorConfig {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub workspace_root: PathBuf,
+    /// Inactivity limit for media transfers; absolute deadline for bounded queries.
     pub timeout: Duration,
     pub processing_timeout: Duration,
     pub socket_timeout: Duration,
@@ -201,6 +202,24 @@ enum ExecutionOutput {
     FullContent(yoink_worker_protocol::FullContentResult),
 }
 impl ExecutionRequest<'_> {
+    fn is_transfer(&self) -> bool {
+        use yoink_worker_protocol::{MediaMode, MusicTask, TaskKind};
+        match self {
+            Self::Media(r) => matches!(
+                r.task,
+                TaskKind::Download {
+                    media_mode: MediaMode::Best
+                        | MediaMode::Video
+                        | MediaMode::Audio
+                        | MediaMode::Image
+                        | MediaMode::Subtitles
+                }
+            ),
+            Self::Music(r) => matches!(r.task, MusicTask::MusicAudio { .. }),
+            _ => false,
+        }
+    }
+
     fn identity(&self) -> (u16, uuid::Uuid, u32) {
         match self {
             Self::Media(r) => (r.version, r.operation_id, r.attempt),
@@ -639,7 +658,8 @@ impl Executor {
         let expected_version = version;
         let expected_operation_id = operation_id;
         let expected_attempt = attempt;
-        let progress_sender = progress.clone();
+        let progress = progress.unwrap_or_else(|| tokio::sync::watch::channel(None).0);
+        let progress_sender = Some(progress.clone());
         let out_task = AbortOnDropHandle::new(self.spawn_operation_task(music_operation, async move {
             let result = read_frames_mode(
                 stdout,
@@ -663,7 +683,10 @@ impl Executor {
             within_limit
         }));
 
-        let deadline = Instant::now() + self.config.timeout;
+        let downloading = request.is_transfer();
+        let mut deadline = Instant::now() + self.config.timeout;
+        let mut peak_bytes = 0;
+        let mut peak_percent = 0.0;
         let mut monitor = tokio::time::interval(Duration::from_millis(100));
         monitor.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let status = loop {
@@ -693,7 +716,17 @@ impl Executor {
                         result = check_task => result,
                     };
                     match check {
-                        Ok(Ok(())) => {}
+                        Ok(Ok(bytes)) if downloading => {
+                            let percent = progress.borrow().map_or(0.0, |p| p.percent);
+                            // A new stage can discard its inputs. Within a stage, repeated
+                            // frames and truncating/re-writing the same bytes don't count.
+                            if percent > peak_percent || bytes > peak_bytes {
+                                peak_percent = percent.max(peak_percent);
+                                peak_bytes = bytes;
+                                deadline = Instant::now() + self.config.timeout;
+                            }
+                        }
+                        Ok(Ok(_)) => {}
                         Ok(Err(WorkspaceError::Unsafe)) => return Err(ExecutorError::UnsafeArtifact),
                         Ok(Err(WorkspaceError::Limit)) => return Err(ExecutorError::ResourceLimit),
                         _ => return Err(ExecutorError::Io),
@@ -1023,7 +1056,7 @@ enum WorkspaceError {
     Io,
 }
 
-fn workspace_usage(root: &Path, limit: u64) -> Result<(), WorkspaceError> {
+fn workspace_usage(root: &Path, limit: u64) -> Result<u64, WorkspaceError> {
     let mut pending = vec![root.to_path_buf()];
     let mut bytes = 0u64;
     let mut count = 0usize;
@@ -1050,7 +1083,7 @@ fn workspace_usage(root: &Path, limit: u64) -> Result<(), WorkspaceError> {
             }
         }
     }
-    Ok(())
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -2308,6 +2341,31 @@ mod tests {
                 temp.path().read_dir().unwrap().next().is_none(),
                 "workspace root not empty for {mode}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_forward_progress_extends_downloads() {
+        for mode in ["growing", "advancing", "stale", "query"] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut input = request();
+            let fixture = if mode == "query" {
+                input.task = yoink_worker_protocol::TaskKind::Download {
+                    media_mode: yoink_worker_protocol::MediaMode::Formats,
+                };
+                "advancing"
+            } else {
+                mode
+            };
+            let executor =
+                process_executor_args(fixture, temp.path(), Duration::from_secs(1), Vec::new());
+            let result = executor.execute(&input, CancellationToken::new()).await;
+            if matches!(mode, "stale" | "query") {
+                assert_eq!(result.unwrap_err(), ExecutorError::Timeout);
+            } else {
+                result.unwrap();
+            }
+            assert!(temp.path().read_dir().unwrap().next().is_none());
         }
     }
 

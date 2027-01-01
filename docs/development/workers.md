@@ -47,7 +47,9 @@ Cached file IDs retain source metadata. The service reevaluates current content 
 
 ## Limits
 
-The executor sets artifact, aggregate, item, socket, processing, output, workspace, and whole-attempt budgets.
+For media downloads, `YOINK_RUST_DOWNLOAD_TIMEOUT_SECS` limits inactivity, not total runtime. A lower per-request `dl.download_timeout` shortens this window. The executor renews it when the workspace grows beyond its previous peak or the worker reports a higher percentage. Repeated progress messages do not count. Music audio transfers use the same check with their own timeout.
+
+FFmpeg output growth renews the processing timeout. HLS clips report completed fragments before encoding. Socket, artifact, item, protocol output and workspace limits still apply. Search and metadata queries keep absolute deadlines.
 
 Standalone worker settings use `YOINK_WORKER_*`. Native server configuration uses its typed `YOINK_RUST_*` controls. These namespaces are not interchangeable.
 
