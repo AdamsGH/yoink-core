@@ -29,20 +29,22 @@ def _enabled() -> bool:
         return False
 
 
-def _eligible_video(probe: bytes) -> bool:
+def _eligible_video(probe: bytes) -> dict | None:
     info = json.loads(probe)
     streams = info.get("streams") if isinstance(info, dict) else None
     if not isinstance(streams, list) or len(streams) != 1 or not isinstance(streams[0], dict):
-        return False
+        return None
     stream = streams[0]
     width, height = stream.get("width"), stream.get("height")
-    return (
+    if (
         stream.get("pix_fmt") in ("yuv420p", "nv12")
         and stream.get("color_transfer") in (None, "unknown", "bt709", "smpte170m", "bt470bg", "iec61966-2-1")
         and type(width) is int and type(height) is int
         and 0 < width <= 1920 and 0 < height <= 1920
         and width * height <= 1920 * 1080 and width % 2 == height % 2 == 0
-    )
+    ):
+        return stream
+    return None
 
 
 def try_vaapi(command: list[str], timeout: int, output_limit: int,
@@ -63,26 +65,46 @@ def try_vaapi(command: list[str], timeout: int, output_limit: int,
     except (ValueError, IndexError):
         return False
 
-    args = command[1:video] + ["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", "23", "-bf", "0"]
+    args = command[1:video] + ["-c:v", "h264_vaapi", "-bf", "0"]
     tail = command[video + 2:-1]
     if len(tail) % 2:
         return False
-    filters = "format=nv12,hwupload"
+    scale = None
     for key, value in zip(tail[::2], tail[1::2]):
         if key == "-vf":
-            filters = f"{value},{filters}"
-        elif key in ("-c:a", "-movflags"):
+            scale = value
+        elif key == "-maxrate":
+            if not value.endswith("k") or not value[:-1].isdecimal():
+                return False
+            args.extend(("-rc_mode", "VBR", key, value))
+        elif key in ("-c:a", "-movflags", "-fpsmax", "-bufsize", "-g"):
             args.extend((key, value))
-        elif key != "-preset":
+        elif key not in ("-preset", "-pix_fmt", "-crf"):
             return False
+    if "-rc_mode" not in args:
+        args.extend(("-rc_mode", "CQP", "-qp", "23"))
 
     try:
         probe = run([
             str(Path(command[0]).with_name("ffprobe")), "-v", "error", "-select_streams", "v",
-            "-show_entries", "stream=width,height,pix_fmt,color_transfer", "-of", "json", source,
+            "-show_entries", "stream=codec_name,width,height,pix_fmt,color_transfer:stream_side_data=rotation",
+            "-of", "json", source,
         ], min(timeout, 5), output_limit)
-        if not _eligible_video(probe):
+        stream = _eligible_video(probe)
+        if not stream:
             return False
+        if "-maxrate" in args:
+            peak = int(args[args.index("-maxrate") + 1][:-1])
+            short_side = min(stream["width"], stream["height"])
+            target = min(peak * 3 // 4, 675 if short_side <= 480 else 1125 if short_side <= 720 else 1800)
+            args.extend(("-b:v", f"{target}k"))
+
+        # Keep decoded frames on the GPU only when no CPU filter is needed.
+        if stream.get("codec_name") == "h264" and not stream.get("side_data_list") and not scale:
+            args[:0] = ["-hwaccel", "vaapi", "-hwaccel_device", "clip", "-hwaccel_output_format", "vaapi"]
+        else:
+            filters = "format=nv12,hwupload"
+            args.extend(("-vf", f"{scale},{filters}" if scale else filters))
 
         # Keep a failed or empty hardware attempt away from the destination and CPU retry.
         with tempfile.NamedTemporaryFile(prefix=".vaapi-", suffix=".mp4", dir=destination.parent,
@@ -91,7 +113,7 @@ def try_vaapi(command: list[str], timeout: int, output_limit: int,
             handle.close()
             run([
                 command[0], "-init_hw_device", f"vaapi=clip:{_DEVICE}", "-filter_hw_device", "clip",
-                "-abort_on", "empty_output_stream", *args, "-vf", filters, str(temporary),
+                "-abort_on", "empty_output_stream", *args, str(temporary),
             ], timeout, output_limit)
             size = temporary.stat().st_size
             maximum = os.environ.get("YOINK_WORKER_MAX_BYTES")

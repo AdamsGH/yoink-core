@@ -127,6 +127,18 @@ async fn cut_confirmation_replays_frozen_preferences_and_checks_authorization() 
         .unwrap()
         .unwrap();
     assert_eq!(ready.stage, CutStage::Ready);
+    assert!(!ready.clip_60fps);
+    let ready = service
+        .cut_toggle_fps(ACTOR, callback_target, ready.id, ready.revision)
+        .await
+        .unwrap();
+    assert!(ready.clip_60fps);
+    assert!(
+        service
+            .cut_toggle_fps(ACTOR, callback_target, ready.id, ready.revision - 1)
+            .await
+            .is_err()
+    );
     let admitted = service
         .cut_confirm(ACTOR, callback_target, ready.id, ready.revision)
         .await
@@ -137,6 +149,7 @@ async fn cut_confirmation_replays_frozen_preferences_and_checks_authorization() 
         frozen["clip_range"],
         serde_json::json!({"start_seconds": 0.2, "end_seconds": 0.7})
     );
+    assert_eq!(frozen["params"]["clip_60fps"], true);
     assert_eq!(frozen["target"]["reply_to_message_id"], 2100);
     assert_eq!(frozen["params"]["send_as_file"], true);
     // A valid new preference must not replace the already-admitted snapshot.

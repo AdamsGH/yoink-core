@@ -209,6 +209,8 @@ pub struct DownloadOptions {
     pub engine: Engine,
     pub playlist: Option<PlaylistRange>,
     pub clips: Vec<ClipRange>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clip_60fps: bool,
     pub gallery_zip: bool,
     #[serde(default)]
     pub media_info: bool,
@@ -225,6 +227,7 @@ impl Default for DownloadOptions {
             engine: Engine::Auto,
             playlist: None,
             clips: Vec::new(),
+            clip_60fps: false,
             gallery_zip: false,
             media_info: false,
             subtitles: None,
@@ -233,7 +236,10 @@ impl Default for DownloadOptions {
 }
 impl DownloadOptions {
     fn validate(&self) -> Result<(), ProtocolError> {
-        if self.max_height == Some(0) || self.clips.len() > 20 {
+        if self.max_height == Some(0)
+            || self.clips.len() > 20
+            || (self.clip_60fps && self.clips.is_empty())
+        {
             return Err(ProtocolError::InvalidRequest);
         }
         if let Some(playlist) = self.playlist {
@@ -344,6 +350,16 @@ impl WorkerRequest {
             return Err(ProtocolError::InvalidRequest);
         }
         self.options.validate()?;
+        if self.options.clip_60fps
+            && !matches!(
+                self.task,
+                TaskKind::Download {
+                    media_mode: MediaMode::Video
+                }
+            )
+        {
+            return Err(ProtocolError::InvalidRequest);
+        }
         let subtitles_mode = matches!(
             self.task,
             TaskKind::Download {
@@ -986,6 +1002,7 @@ mod tests {
                 end_seconds: 2.0,
             }],
             gallery_zip: true,
+            clip_60fps: false,
             media_info: false,
             subtitles: None,
         };

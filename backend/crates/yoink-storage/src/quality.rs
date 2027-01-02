@@ -213,6 +213,7 @@ impl Store {
             start,
             end,
             clips: range.into_iter().collect(),
+            clip_60fps: false,
             editing_index: None,
             operation_id: None,
             selected: None,

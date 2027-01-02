@@ -81,6 +81,11 @@ class VaapiTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("-c:a") + 1], "aac")
             self.assertEqual(cmd[cmd.index("-movflags") + 1], "+faststart")
             self.assertEqual(cmd[cmd.index("-vf") + 1], r"scale=-2:min(ih\,480),format=nv12,hwupload")
+            self.assertEqual(cmd[cmd.index("-fpsmax") + 1], "30")
+            self.assertEqual(cmd[cmd.index("-rc_mode") + 1], "VBR")
+            self.assertEqual(cmd[cmd.index("-maxrate") + 1], "900k")
+            self.assertEqual(cmd[cmd.index("-b:v") + 1], "675k")
+            self.assertNotIn("-crf", cmd)
             self.assertNotIn("-preset", cmd)
             self.assertFalse(self.destination.exists())
             Path(cmd[-1]).write_bytes(b"video")
@@ -90,6 +95,19 @@ class VaapiTests(unittest.TestCase):
         self.assertEqual(args, original)
         self.assertEqual(self.destination.read_bytes(), b"video")
         self.assertEqual(list(self.root.iterdir()), [self.destination])
+
+    @patch.object(vaapi, "_enabled", return_value=True)
+    def test_native_avc_decode_avoids_round_trip_and_sizes_rate_for_source(self, _):
+        def encode(cmd, *_):
+            if cmd[0] == "/trusted/ffprobe":
+                return probe(codec_name="h264")
+            self.assertLess(cmd.index("-hwaccel"), cmd.index("-i"))
+            self.assertNotIn("-vf", cmd)
+            self.assertEqual(cmd[cmd.index("-b:v") + 1], "1125k")
+            Path(cmd[-1]).write_bytes(b"video")
+            return b""
+
+        self.assertTrue(vaapi.try_vaapi(self.command, 30, 4096, encode))
 
     @patch.object(vaapi, "_enabled", return_value=True)
     def test_failed_or_empty_hardware_attempt_keeps_cpu_retry_unchanged(self, _):

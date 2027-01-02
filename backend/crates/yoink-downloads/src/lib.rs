@@ -1691,6 +1691,7 @@ fn worker_request(claim: &Claim, credentials: NetworkCredentials) -> Result<Work
                     }),
             )
             .collect(),
+        clip_60fps: params.clip_60fps(),
         gallery_zip: params.gallery_zip(),
         media_info: params.media_info(),
         subtitles: params

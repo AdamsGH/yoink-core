@@ -35,9 +35,11 @@ For trailing `URL START DURATION` on video/audio commands, a numeric final value
 
 For trailing clip arguments, a colon-form final value later than START is an absolute end. A value at or before START means duration. This also applies to plain URLs with a `t` or `start` timestamp. For example, `URL?t=150 2:30` selects seconds 150 through 300. `/cut` and interactive end-time input retain their separate rules.
 
-`/cut URL` and `/cut URL START` open the private clip dialog. Confirmation freezes the selected ranges and quality.
+`/cut URL` and `/cut URL START` open the private clip dialog. Tap the FPS button to switch between 30 and 60 FPS. Brackets mark the current limit. Confirmation freezes the ranges, quality and frame rate for all clips in this request.
 
-For compatible H.264 clips, Smart Cut copies the video between keyframes and re-encodes only the edges. If the worker cannot verify the joins, or if the video needs resizing, it encodes the whole clip. Eligible MP4 clips can use AMD VA-API when enabled. Otherwise the worker uses the CPU. These choices do not change the requested time range.
+Video clips default to a 30 FPS limit. Slower sources keep their frame rate. The default MP4 profile uses H.264 with a bitrate limit, AAC audio and a front-loaded index for progressive playback.
+
+At 60 FPS, Smart Cut can copy compatible H.264 video between keyframes and re-encode only the edges. This preserves more source data and can produce larger files. If the worker cannot verify the joins or needs to resize the video, it encodes the whole clip. Eligible MP4 clips can use AMD VA-API when enabled. Otherwise the worker uses the CPU.
 
 ## Plain URL messages
 

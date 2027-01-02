@@ -274,6 +274,7 @@ pub struct DownloadParams {
     engine: Engine,
     playlist: Option<PlaylistRange>,
     clips: Vec<ClipRange>,
+    clip_60fps: bool,
     send_as_file: bool,
     gallery_zip: bool,
     subtitles: Option<SubtitleOptions>,
@@ -290,6 +291,7 @@ impl Default for DownloadParams {
             engine: Engine::Auto,
             playlist: None,
             clips: Vec::new(),
+            clip_60fps: false,
             send_as_file: false,
             gallery_zip: false,
             subtitles: None,
@@ -299,6 +301,15 @@ impl Default for DownloadParams {
 }
 
 impl DownloadParams {
+    pub fn clip_60fps(&self) -> bool {
+        self.clip_60fps
+    }
+
+    pub fn with_clip_60fps(mut self, enabled: bool) -> Self {
+        self.clip_60fps = enabled;
+        self
+    }
+
     pub fn media_info(&self) -> bool {
         self.media_info
     }
@@ -396,6 +407,11 @@ impl DownloadParams {
         mode: MediaMode,
         clip: Option<ClipRange>,
     ) -> Result<(), RequestValidationError> {
+        if self.clip_60fps
+            && (mode != MediaMode::Video || (clip.is_none() && self.clips.is_empty()))
+        {
+            return Err(RequestValidationError::InvalidParameters);
+        }
         if matches!(mode, MediaMode::Links | MediaMode::AudioLinks) {
             if clip.is_some()
                 || !matches!(self.max_height, None | Some(720 | 1080 | 480 | 360))

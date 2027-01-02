@@ -53,7 +53,7 @@ class SmartCutTests(unittest.TestCase):
                                             "-f", "md5", "-"], 15)
 
     def command(self, src, start, end, *, options=None, audio=None, offset=0, hls=False):
-        options = options or {}
+        options = {"clip_60fps": True, **(options or {})}
         args = media_engine._ffmpeg_args(self.ffmpeg, src, self.dest, options, "video",
                                          {"start_seconds": start, "end_seconds": end}, hls_range=hls)
         if audio:
@@ -87,6 +87,25 @@ class SmartCutTests(unittest.TestCase):
         self.assertNotEqual(actual_hashes[0], source_hashes[first_frame])
         self.assertNotEqual(actual_hashes[-1], source_hashes[first_frame + len(actual_hashes) - 1])
         self.assertFalse(any(self.work.glob(".smart-cut-*")))
+
+    def test_compact_clip_caps_fps_without_duplicating_slower_sources(self):
+        for rate in (24, 60):
+            with self.subTest(rate=rate):
+                source = self.work / "source.mp4"
+                self.fixture("-f", "lavfi", "-i", f"testsrc2=s=160x96:r={rate}:d=4",
+                             "-f", "lavfi", "-i", "sine=d=4", "-c:v", "libx264",
+                             "-g", rate, "-c:a", "libopus", source)
+                command = media_engine._ffmpeg_args(self.ffmpeg, source, self.dest, {}, "video",
+                                                     {"start_seconds": 0.25, "end_seconds": 3.25})
+                with patch("vaapi._enabled", return_value=False):
+                    self.assertEqual(media_engine._render_clip(command, 15, 65536), "cpu")
+                streams = self.probe(self.dest, "-show_entries",
+                                     "stream=codec_name,codec_tag_string,avg_frame_rate,duration")["streams"]
+                self.assertEqual(streams[0]["codec_tag_string"], "avc1")
+                self.assertEqual(Fraction(streams[0]["avg_frame_rate"]), min(rate, 30))
+                self.assertAlmostEqual(float(streams[0]["duration"]), 3, delta=0.05)
+                self.assertEqual(streams[1]["codec_name"], "aac")
+                self.assertTrue(media_engine._fast_start(self.dest, self.dest.stat().st_size))
 
     def test_mp4_nonkey_b_frame_boundaries_copy_the_interior(self):
         source = self.work / "source.mp4"

@@ -131,6 +131,8 @@ struct DownloadParamsData {
     playlist: Option<PlaylistRangeData>,
     #[serde(default)]
     clips: Vec<ClipRangeData>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    clip_60fps: bool,
     #[serde(default)]
     send_as_file: bool,
     #[serde(default)]
@@ -169,6 +171,7 @@ impl Default for DownloadParamsData {
             engine: default_engine(),
             playlist: None,
             clips: Vec::new(),
+            clip_60fps: false,
             send_as_file: false,
             gallery_zip: false,
             media_info: false,
@@ -261,6 +264,7 @@ pub(crate) fn encode(request: &DownloadRequest) -> Result<serde_json::Value, Sto
                     end_seconds: r.end_seconds(),
                 })
                 .collect(),
+            clip_60fps: p.clip_60fps(),
             send_as_file: p.send_as_file(),
             gallery_zip: p.gallery_zip(),
             media_info: p.media_info(),
@@ -375,6 +379,7 @@ pub(crate) fn decode(value: serde_json::Value) -> Result<DownloadRequest, StoreE
     params = params
         .with_clips(clips)
         .map_err(|_| StoreError::InvalidStoredData)?
+        .with_clip_60fps(p.clip_60fps)
         .with_send_as_file(p.send_as_file)
         .with_gallery_zip(p.gallery_zip)
         .with_media_info(p.media_info)

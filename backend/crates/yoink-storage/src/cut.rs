@@ -59,6 +59,7 @@ pub struct CutSession {
     pub start: Option<f64>,
     pub end: Option<f64>,
     pub clips: Vec<ClipRange>,
+    pub clip_60fps: bool,
     pub editing_index: Option<usize>,
     pub operation_id: Option<Uuid>,
     pub selected: Option<QualityChoice>,
@@ -186,6 +187,7 @@ impl Store {
             start,
             end: None,
             clips: Vec::new(),
+            clip_60fps: false,
             editing_index: None,
             operation_id: None,
             selected: None,
@@ -521,12 +523,47 @@ impl Store {
         Ok(s)
     }
 
+    pub async fn cut_toggle_fps(
+        &self,
+        actor: u64,
+        target: DeliveryTarget,
+        id: Uuid,
+        revision: i64,
+    ) -> Result<CutSession, StoreError> {
+        self.update_cut_options(actor, target, id, revision, |s| {
+            if !matches!(s.stage, CutStage::Ready | CutStage::Quality) {
+                return Err(StoreError::Conflict);
+            }
+            s.clip_60fps = !s.clip_60fps;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn cut_quality(
         &self,
         actor: u64,
         target: DeliveryTarget,
         id: Uuid,
         revision: i64,
+    ) -> Result<CutSession, StoreError> {
+        self.update_cut_options(actor, target, id, revision, |s| {
+            if s.stage != CutStage::Ready {
+                return Err(StoreError::Conflict);
+            }
+            s.stage = CutStage::Quality;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn update_cut_options(
+        &self,
+        actor: u64,
+        target: DeliveryTarget,
+        id: Uuid,
+        revision: i64,
+        update: impl FnOnce(&mut CutSession) -> Result<(), StoreError>,
     ) -> Result<CutSession, StoreError> {
         let mut conn = self
             .database
@@ -538,10 +575,7 @@ impl Store {
             .map_err(|_| StoreError::Database)?;
         self.authorize_dialog(&tx, actor).await?;
         let mut s = require(&tx, actor, target, id, revision).await?;
-        if s.stage != CutStage::Ready {
-            return Err(StoreError::Conflict);
-        }
-        s.stage = CutStage::Quality;
+        update(&mut s)?;
         s.revision = s.revision.checked_add(1).ok_or(StoreError::InvalidInput)?;
         put(&tx, &s).await?;
         tx.commit().await.map_err(|_| StoreError::Database)?;
@@ -704,7 +738,26 @@ async fn require(
     }
     Ok(s)
 }
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum StoredClips {
+    Standard(Vec<[f64; 2]>),
+    HighFrameRate { clips_60fps: Vec<[f64; 2]> },
+}
+
 async fn put(tx: &yoink_db::Transaction<'_>, s: &CutSession) -> Result<(), StoreError> {
+    let ranges = s
+        .clips
+        .iter()
+        .map(|clip| [clip.start_seconds(), clip.end_seconds()])
+        .collect();
+    let stored = if s.clip_60fps {
+        StoredClips::HighFrameRate {
+            clips_60fps: ranges,
+        }
+    } else {
+        StoredClips::Standard(ranges)
+    };
     // Capture only this scope's outgoing reference before the UPSERT replaces it.
     // Cleanup after the save observes both current quality and cut consumers in
     // the same transaction, so revisions/admission replay keep needed originals.
@@ -736,15 +789,7 @@ async fn put(tx: &yoink_db::Transaction<'_>, s: &CutSession) -> Result<(), Store
                 .transpose()?,
         )
         .bind(s.linked_quality_id)
-        .bind(
-            serde_json::to_string(
-                &s.clips
-                    .iter()
-                    .map(|clip| [clip.start_seconds(), clip.end_seconds()])
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(|_| StoreError::InvalidInput)?,
-        )
+        .bind(serde_json::to_string(&stored).map_err(|_| StoreError::InvalidInput)?)
         .bind(s.editing_index.map(|index| index as i64))
         .execute(&**tx)
         .await
@@ -836,8 +881,11 @@ fn decode(row: Row) -> Result<CutSession, StoreError> {
     let clips_raw: String = row
         .try_get("clips_json")
         .map_err(|_| StoreError::InvalidStoredData)?;
-    let stored_clips: Vec<[f64; 2]> =
-        serde_json::from_str(&clips_raw).map_err(|_| StoreError::InvalidStoredData)?;
+    let (stored_clips, clip_60fps) =
+        match serde_json::from_str(&clips_raw).map_err(|_| StoreError::InvalidStoredData)? {
+            StoredClips::Standard(ranges) => (ranges, false),
+            StoredClips::HighFrameRate { clips_60fps } => (clips_60fps, true),
+        };
     if stored_clips.len() > 20 {
         return Err(StoreError::InvalidStoredData);
     }
@@ -884,6 +932,7 @@ fn decode(row: Row) -> Result<CutSession, StoreError> {
             .try_get("end")
             .map_err(|_| StoreError::InvalidStoredData)?,
         clips,
+        clip_60fps,
         editing_index,
         operation_id: row
             .try_get("operation_id")

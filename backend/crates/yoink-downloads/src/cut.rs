@@ -123,6 +123,20 @@ impl DownloadService {
             .map_err(map_store)
     }
 
+    pub async fn cut_toggle_fps(
+        &self,
+        actor: u64,
+        target: DeliveryTarget,
+        id: Uuid,
+        revision: i64,
+    ) -> Result<CutSession, DownloadError> {
+        self.authorize_cut(actor, target).await?;
+        self.store
+            .cut_toggle_fps(actor, target, id, revision)
+            .await
+            .map_err(map_store)
+    }
+
     pub async fn cut_back(
         &self,
         actor: u64,
@@ -250,7 +264,7 @@ impl DownloadService {
                 original.source_url().as_str(),
                 MediaMode::Video,
                 single,
-                params,
+                params.with_clip_60fps(session.clip_60fps),
             )
             .map_err(|_| DownloadError::InvalidInput)?;
             if let Some(target) = original.target().copied() {
@@ -273,7 +287,8 @@ impl DownloadService {
                     DownloadParams::default()
                         .with_clips(clips.clone())
                         .map_err(|_| DownloadError::InvalidInput)?
-                },
+                }
+                .with_clip_60fps(session.clip_60fps),
             )
             .map_err(|_| DownloadError::InvalidInput)?
             .with_target(session.target)

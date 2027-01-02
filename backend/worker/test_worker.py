@@ -204,6 +204,21 @@ class ProtocolAndSettingsTests(unittest.TestCase):
                     "playlist": {"start": start, "end": end},
                 }}).encode())
 
+    def test_frame_rate_choice_is_only_valid_for_video_clips(self):
+        clip = {"start_seconds": 1, "end_seconds": 2}
+        request = {
+            "version": 2, "operation_id": "4f15ab1d-8f81-4886-999d-44c26db8b9ce",
+            "attempt": 1, "source_url": "https://example.test/video",
+            "task": {"kind": "download", "media_mode": "video"},
+            "options": {"clips": [clip], "clip_60fps": True},
+        }
+        self.assertTrue(main._validate_request(json.dumps(request).encode())["options"]["clip_60fps"])
+        for mode, clips, fps in (("audio", [clip], True), ("video", [], True), ("video", [clip], 1)):
+            request["task"]["media_mode"] = mode
+            request["options"] = {"clips": clips, "clip_60fps": fps}
+            with self.assertRaises(ValueError):
+                main._validate_request(json.dumps(request).encode())
+
     def test_task_audio_and_extract_content_are_classified_not_corrupt(self):
         for task in ({"kind": "download", "media_mode": "audio"}, {"kind": "extract_content"}):
             request = {

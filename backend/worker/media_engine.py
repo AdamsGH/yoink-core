@@ -174,9 +174,19 @@ def _ffmpeg_args(ffmpeg: str, source: Path, destination: Path, options: dict[str
         if clip and codec == "copy":
             # An arbitrary cut needs a new keyframe even when any codec is acceptable.
             codec = "libvpx-vp9" if destination.suffix.lower() == ".webm" else "libx264"
+        high_fps = options.get("clip_60fps", False)
+        if clip and not high_fps and audio == "best" and destination.suffix.lower() == ".mp4":
+            audio_codec = "aac"
         args += ["-c:v", codec, "-c:a", audio_codec]
-        if clip and codec == "libx264":
-            args += ["-preset", "veryfast"]
+        if clip:
+            args += ["-fpsmax", "60" if high_fps else "30"]
+            if codec == "libx264":
+                args += ["-preset", "veryfast"]
+                if not high_fps:
+                    height = options.get("max_height") or 1080
+                    peak = 900 if height <= 480 else 1500 if height <= 720 else 2400 if height <= 1080 else 6000
+                    args += ["-pix_fmt", "yuv420p", "-crf", "23", "-maxrate", f"{peak}k",
+                             "-bufsize", f"{peak * 2}k", "-g", "60"]
         if destination.suffix.lower() == ".mp4":
             args += ["-movflags", "+faststart"]
         if options.get("max_height") and codec != "copy":

@@ -69,6 +69,9 @@ def _clip(command):
         del args[:4]
     _require(args[0] == "-t" and args[2:5] == ["-c:v", "libx264", "-c:a"])
     duration, audio_codec = Fraction(args[1]), args[5]
+    # The compact 30 FPS profile needs a single AVC1 stream, not AVC3 joins.
+    _require(args[6:8] == ["-fpsmax", "60"])
+    del args[6:8]
     _require(args[6:10] == ["-preset", "veryfast", "-movflags", "+faststart"])
     height = None
     if len(args) == 13:
@@ -265,7 +268,7 @@ def _cut(clip, tools):
     source = tools.packets(inputs, stop + _CLOCK)
     displayed = sorted((p for p in source if start <= p.pts < stop), key=lambda p: p.pts)
     selected = [p.pts for p in displayed]
-    _require(len(selected) > 3 and all(0 < b - a < _CLOCK // 8 for a, b in zip(selected, selected[1:])))
+    _require(len(selected) > 3 and all(_CLOCK // 60 - 1 <= b - a < _CLOCK // 8 for a, b in zip(selected, selected[1:])))
     _require(selected[0] - start <= max(displayed[0].duration, selected[1] - selected[0]) + 1
              and stop - selected[-1] <= max(displayed[-1].duration, selected[-1] - selected[-2]) + 1)
     # A key flag can mean a recovery point inside an open GOP, not an IDR. A

@@ -19,6 +19,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq)]
 enum Callback {
     Go(Uuid, i64),
+    ToggleFps(Uuid, i64),
     Quality(QualityChoice, Uuid, i64),
     Edit(Uuid, i64),
     Add(Uuid, i64),
@@ -57,6 +58,7 @@ fn callback(data: &str) -> Result<Callback, CallbackError> {
     }
     match action {
         "go" => Ok(Callback::Go(id, revision)),
+        "fps" => Ok(Callback::ToggleFps(id, revision)),
         "qbest" => Ok(Callback::Quality(QualityChoice::Best, id, revision)),
         "q144" => Ok(Callback::Quality(QualityChoice::Height(144), id, revision)),
         "q240" => Ok(Callback::Quality(QualityChoice::Height(240), id, revision)),
@@ -302,6 +304,20 @@ fn render(session: &CutSession, language: Language) -> (String, InlineKeyboardMa
         session.revision,
         language,
     );
+    if matches!(session.stage, CutStage::Ready | CutStage::Quality) {
+        let label = if session.clip_60fps {
+            "30 / [60] FPS"
+        } else {
+            "[30] / 60 FPS"
+        };
+        keyboard.inline_keyboard.insert(
+            0,
+            vec![InlineKeyboardButton::callback(
+                label,
+                encode_values("fps", session.id, session.revision),
+            )],
+        );
+    }
     if session.stage == CutStage::Confirming
         && let Some(choice) = session.selected
     {
@@ -778,6 +794,10 @@ pub(super) async fn handle_callback(
                 .cut_cancel(actor, target, id, revision, None)
                 .await
                 .map(|session| Outcome::Updated(Box::new(session))),
+            Callback::ToggleFps(id, revision) => service
+                .cut_toggle_fps(actor, target, id, revision)
+                .await
+                .map(|session| Outcome::Updated(Box::new(session))),
             Callback::Go(id, revision) => service
                 .cut_submit(actor, target, id, revision)
                 .await
@@ -896,7 +916,7 @@ mod tests {
         let id = Uuid::parse_str("38e4f36a14da4f7b8d1d12d2191d8db1").unwrap();
         for action in [
             "go", "edit", "cancel", "add", "e0", "d19", "back", "qbest", "q144", "q240", "q360",
-            "q480", "q720", "q1080", "q1440", "q2160",
+            "q480", "q720", "q1080", "q1440", "q2160", "fps",
         ] {
             let data = encode_values(action, id, 7);
             assert!(data.len() <= 64);
@@ -904,6 +924,7 @@ mod tests {
                 callback(&data).unwrap(),
                 match action {
                     "go" => Callback::Go(id, 7),
+                    "fps" => Callback::ToggleFps(id, 7),
                     "edit" => Callback::Edit(id, 7),
                     "add" => Callback::Add(id, 7),
                     "e0" => Callback::EditSegment(0, id, 7),

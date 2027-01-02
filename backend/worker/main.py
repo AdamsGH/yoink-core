@@ -144,7 +144,7 @@ def _validate_request(raw: bytes) -> dict[str, Any]:
     elif set(task) != {"kind"}:
         raise ValueError("invalid request")
     options = request.get("options", {})
-    option_keys = {"max_height", "video_codec", "audio_codec", "container", "engine", "playlist", "clips", "gallery_zip", "subtitles", "media_info"}
+    option_keys = {"max_height", "video_codec", "audio_codec", "container", "engine", "playlist", "clips", "gallery_zip", "subtitles", "media_info", "clip_60fps"}
     if not isinstance(options, dict) or set(options) - option_keys:
         raise ValueError("invalid request")
     defaults = {"max_height": None, "video_codec": "h264", "audio_codec": "best", "container": "mp4", "engine": "auto", "playlist": None, "clips": [], "gallery_zip": False, "media_info": False}
@@ -166,6 +166,9 @@ def _validate_request(raw: bytes) -> dict[str, Any]:
             raise ValueError("invalid request")
     clips = defaults["clips"]
     if not isinstance(clips, list) or len(clips) > 20:
+        raise ValueError("invalid request")
+    if "clip_60fps" in options and (type(options["clip_60fps"]) is not bool
+                                    or not clips or task.get("media_mode") != "video"):
         raise ValueError("invalid request")
     for clip in clips:
         if not isinstance(clip, dict) or set(clip) != {"start_seconds", "end_seconds"}:
