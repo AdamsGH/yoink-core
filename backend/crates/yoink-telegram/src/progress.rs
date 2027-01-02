@@ -38,12 +38,25 @@ impl ProgressConfig {
 }
 
 pub(super) fn render(record: &OperationRecord, language: Language) -> String {
+    let awaiting_confirmation =
+        record.status == OperationStatus::Delivering && crate::awaiting_ack(record.operation_id);
+    render_with_confirmation(record, language, awaiting_confirmation)
+}
+
+fn render_with_confirmation(
+    record: &OperationRecord,
+    language: Language,
+    awaiting_confirmation: bool,
+) -> String {
     let key = match record.status {
         OperationStatus::Failed => match record.content_failure.as_deref() {
             Some("nsfw_blocked") => Key::NsfwBlocked,
             Some("nsfw_policy_unavailable") => Key::NsfwPolicyUnavailable,
             _ => failure_key(record.failure_code.as_deref()),
         },
+        OperationStatus::Queued | OperationStatus::Running if record.delivery_ready => {
+            Key::ProgressDeliveryQueued
+        }
         OperationStatus::Queued if record.failure_code.is_some() => Key::ProgressRetry,
         OperationStatus::Queued => Key::ProgressQueued,
         OperationStatus::Running => match record.progress_stage {
@@ -51,6 +64,7 @@ pub(super) fn render(record: &OperationRecord, language: Language) -> String {
             Some(ProgressStage::WritingArtifact) => Key::ProgressWriting,
             _ => Key::ProgressFetching,
         },
+        OperationStatus::Delivering if awaiting_confirmation => Key::ProgressAwaitingConfirmation,
         OperationStatus::Delivering => Key::ProgressUploading,
         OperationStatus::Succeeded => Key::ProgressComplete,
         OperationStatus::Cancelled => Key::ProgressCancelled,
@@ -58,6 +72,13 @@ pub(super) fn render(record: &OperationRecord, language: Language) -> String {
         OperationStatus::DeliveryPartial => Key::DeliveryPartialHint,
     };
     let mut text = translate(language, key, &[]).trim().to_owned();
+    if record.status == OperationStatus::DeliveryUnknown
+        && record.target.is_some()
+        && record.delivered_artifact_count == 0
+        && record.delivered_message_id.is_none()
+    {
+        text.push_str(&translate(language, Key::ManualRetryHint, &[]));
+    }
     if record.status == OperationStatus::Running
         && let Some(percent) = record.progress_percent
     {
@@ -359,6 +380,7 @@ mod tests {
 
     fn record(status: OperationStatus) -> OperationRecord {
         OperationRecord {
+            delivery_ready: false,
             content_failure: None,
             failure_code: None,
             operation_id: uuid::Uuid::nil(),
@@ -412,6 +434,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn confirmation_and_manual_retry_hints_follow_delivery_evidence() {
+        let mut job = record(OperationStatus::Delivering);
+        for language in [Language::English, Language::Russian] {
+            let waiting = render_with_confirmation(&job, language, true);
+            assert!(waiting.starts_with(&translate(
+                language,
+                Key::ProgressAwaitingConfirmation,
+                &[]
+            )));
+            assert!(
+                render_with_confirmation(&job, language, false).starts_with(&translate(
+                    language,
+                    Key::ProgressUploading,
+                    &[]
+                ))
+            );
+        }
+        job.status = OperationStatus::DeliveryUnknown;
+        job.target = Some(yoink_domain::DeliveryTarget::new(1, 42, None, None).unwrap());
+        assert!(!render_with_confirmation(&job, Language::English, true).contains("/retry"));
+        job.delivered_artifact_count = 0;
+        assert!(render(&job, Language::English).contains("/retry"));
+        assert!(render(&job, Language::Russian).contains("/retry"));
+        job.delivered_message_id = Some(27);
+        assert!(!render(&job, Language::English).contains("/retry"));
     }
 
     #[test]

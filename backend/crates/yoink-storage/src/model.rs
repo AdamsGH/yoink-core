@@ -96,6 +96,7 @@ pub struct Admission {
 }
 #[derive(Clone)]
 pub struct Claim {
+    pub delivery_key: Option<Uuid>,
     pub operation_id: Uuid,
     pub attempt: u32,
     pub lease_token: Uuid,
@@ -127,6 +128,7 @@ pub struct LeaseHeartbeat {
 
 #[derive(Clone, Debug)]
 pub struct OperationRecord {
+    pub delivery_ready: bool,
     pub content_failure: Option<String>,
     pub failure_code: Option<String>,
     pub operation_id: Uuid,

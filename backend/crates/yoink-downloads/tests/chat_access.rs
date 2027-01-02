@@ -6,7 +6,7 @@ use yoink_downloads::{
 };
 use yoink_executor::{Executor, ExecutorConfig};
 use yoink_identity::IdentityStore;
-use yoink_storage::Store;
+use yoink_storage::{OperationStatus, Store};
 
 const USER: u64 = 8000000000011;
 const RESTRICTED: u64 = 8000000000012;
@@ -35,6 +35,157 @@ fn request(actor: u64, target: DeliveryTarget) -> DownloadRequest {
     .unwrap()
     .with_target(target)
     .unwrap()
+}
+
+#[tokio::test]
+async fn manual_retry_checks_access_and_admits_one_new_operation_after_confirmation() {
+    let (_dir, store, _identities, service) = setup().await;
+    let service = service.with_group_access(true);
+    let destination = target(GROUP, Some(18));
+    let id = service
+        .submit_request(&request(USER, destination), "unknown-group")
+        .await
+        .unwrap()
+        .operation_id;
+    assert!(
+        !service
+            .can_manually_retry_delivery(USER, id, destination)
+            .await
+            .unwrap()
+    );
+    let claim = store
+        .claim("manual-source", Duration::from_secs(30))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.operation_id, id);
+    assert!(store.begin_delivery_batch(&claim, 1).await.unwrap());
+    assert!(store.begin_delivery_unit(&claim, 0, 1).await.unwrap());
+    assert!(store.unknown_delivery_unit(&claim, 0).await.unwrap());
+
+    assert!(
+        service
+            .can_manually_retry_delivery(USER, id, destination)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .claim("no-auto-retry", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for (actor, wrong_target) in [
+        (8000000000015, destination),
+        (USER, target(GROUP, None)),
+        (USER, target(USER as i64, None)),
+    ] {
+        assert!(
+            service
+                .manually_retry_delivery(actor, id, wrong_target)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let wrong_bot = DeliveryTarget::new(BOT + 1, GROUP, Some(18), None).unwrap();
+    assert!(matches!(
+        service.manually_retry_delivery(USER, id, wrong_bot).await,
+        Err(DownloadError::Denied)
+    ));
+
+    let second_confirmation = DeliveryTarget::new(BOT, GROUP, Some(18), Some(99)).unwrap();
+    let (a, b) = tokio::join!(
+        service.manually_retry_delivery(USER, id, destination),
+        service.manually_retry_delivery(USER, id, second_confirmation),
+    );
+    let (a, b) = (a.unwrap().unwrap(), b.unwrap().unwrap());
+    assert_ne!(a.created, b.created);
+    assert_ne!(a.operation_id, id);
+    assert_eq!(a.operation_id, b.operation_id);
+    let retry = service
+        .status_in_chat(USER, a.operation_id, destination)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.status, OperationStatus::Queued);
+    assert!(retry.target.unwrap().reply_to_message_id().is_none());
+    assert_eq!(
+        service
+            .operation_by_reply(USER, destination, 10)
+            .await
+            .unwrap()
+            .unwrap()
+            .operation_id,
+        id
+    );
+    assert_eq!(
+        store.get(USER, id).await.unwrap().unwrap().status,
+        OperationStatus::DeliveryUnknown
+    );
+
+    yoink_db::query(include_str!("sql/set_thread_enabled.sql"))
+        .bind(false)
+        .bind(GROUP)
+        .bind(18_i64)
+        .execute(store.database())
+        .await
+        .unwrap();
+    assert!(matches!(
+        service.manually_retry_delivery(USER, id, destination).await,
+        Err(DownloadError::Denied)
+    ));
+}
+
+#[tokio::test]
+async fn manual_retry_refuses_an_unknown_delivery_with_a_confirmed_prefix() {
+    let (_dir, store, _identities, service) = setup().await;
+    let destination = target(USER as i64, None);
+    let id = service
+        .submit_request(&request(USER, destination), "unknown-prefix")
+        .await
+        .unwrap()
+        .operation_id;
+    let claim = store
+        .claim("manual-prefix", Duration::from_secs(30))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.operation_id, id);
+    assert!(store.begin_delivery_batch(&claim, 2).await.unwrap());
+    assert!(store.begin_delivery_unit(&claim, 0, 1).await.unwrap());
+    assert!(
+        store
+            .complete_delivery_unit(&claim, 0, &[1001])
+            .await
+            .unwrap()
+    );
+    assert!(store.begin_delivery_unit(&claim, 1, 1).await.unwrap());
+    assert!(store.unknown_delivery_unit(&claim, 1).await.unwrap());
+    let original = store.get(USER, id).await.unwrap().unwrap();
+    assert_eq!(original.status, OperationStatus::DeliveryUnknown);
+    assert_eq!(original.delivered_artifact_count, 1);
+    assert!(
+        !service
+            .can_manually_retry_delivery(USER, id, destination)
+            .await
+            .unwrap()
+    );
+    assert!(
+        service
+            .manually_retry_delivery(USER, id, destination)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim("no-prefix-replay", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 async fn setup() -> (
     tempfile::TempDir,

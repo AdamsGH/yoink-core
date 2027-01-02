@@ -59,6 +59,12 @@ impl Delivery for Recorder {
             match self.outcome.load(Ordering::SeqCst) {
                 1 => return Err(yoink_downloads::DeliveryError::Rejected),
                 2 => return Err(yoink_downloads::DeliveryError::Unknown),
+                4 => std::future::pending::<()>().await,
+                3 if call == 0 => {
+                    return Err(yoink_downloads::DeliveryError::RetryAfter(
+                        Duration::from_secs(1),
+                    ));
+                }
                 _ => {}
             }
             if self.revoke {
@@ -236,6 +242,14 @@ async fn finish(
         .await
         .unwrap()
         .operation_id;
+    finish_operation(store, service, id).await
+}
+
+async fn finish_operation(
+    store: &Store,
+    service: DownloadService,
+    id: uuid::Uuid,
+) -> yoink_storage::OperationRecord {
     let shutdown = tokio_util::sync::CancellationToken::new();
     let token = shutdown.clone();
     let runner = tokio::spawn(async move { service.run(token).await });
@@ -393,6 +407,141 @@ async fn metrics_count_native_quota_denial_not_admission_or_idempotent_replay() 
     assert_eq!(metrics.snapshot().counters.len(), 1);
     store.close().await.unwrap();
 }
+#[tokio::test]
+async fn stalled_uploads_leave_download_workers_free_and_staged_work_survives_restart() {
+    let (_dir, store, delivery, service) = fixture_worker(false, true).await;
+    delivery.outcome.store(4, Ordering::SeqCst);
+    let metrics = yoink_application::metrics::Metrics::default();
+    let service = service.with_metrics(metrics.clone());
+    for key in ["stall-1", "stall-2"] {
+        service.submit_request(&request(44), key).await.unwrap();
+    }
+    let worker = service.clone();
+    let runner =
+        tokio::spawn(async move { worker.run(tokio_util::sync::CancellationToken::new()).await });
+    let staged = tokio::time::timeout(Duration::from_secs(10), async {
+        while delivery.calls.load(Ordering::SeqCst) != 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let id = service
+            .submit_request(&request(44), "third")
+            .await
+            .unwrap()
+            .operation_id;
+        loop {
+            let job = store.get(44, id).await.unwrap().unwrap();
+            if job.status == OperationStatus::Queued && job.delivery_ready {
+                break id;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    runner.abort();
+    assert!(runner.await.unwrap_err().is_cancelled());
+    delivery.outcome.store(0, Ordering::SeqCst);
+    let result = finish_operation(&store, service, staged.unwrap()).await;
+    assert_eq!(result.status, OperationStatus::Succeeded);
+    assert_eq!(delivery.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(metrics.snapshot().counters["downloads_total"], 3);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn manual_confirmation_after_restart_reuses_ready_files_or_downloads_if_expired() {
+    for expired in [false, true] {
+        let (dir, store, delivery, service) = fixture_worker(false, true).await;
+        delivery.outcome.store(2, Ordering::SeqCst);
+        let metrics = yoink_application::metrics::Metrics::default();
+        let service = service.with_metrics(metrics.clone());
+        let original = finish(&store, service.clone(), 44).await;
+        assert_eq!(original.status, OperationStatus::DeliveryUnknown);
+        let spool = dir.path().join("nsfw.db.delivery");
+        assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 1);
+        if expired {
+            std::fs::remove_dir_all(&spool).unwrap();
+        }
+        let target = original.target.unwrap();
+        let retry = service
+            .manually_retry_delivery(44, original.operation_id, target)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            store
+                .get(44, retry.operation_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .delivery_ready
+        );
+        delivery.outcome.store(0, Ordering::SeqCst);
+        let confirmed = finish_operation(&store, service, retry.operation_id).await;
+        assert_eq!(confirmed.status, OperationStatus::Succeeded);
+        assert_eq!(delivery.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            metrics.snapshot().counters["downloads_total"],
+            if expired { 2 } else { 1 }
+        );
+        assert_eq!(std::fs::read_dir(spool).unwrap().count(), 0);
+        store.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn cancellation_releases_a_queued_manual_retry_without_resending() {
+    let (dir, store, delivery, service) = fixture_worker(false, true).await;
+    delivery.outcome.store(2, Ordering::SeqCst);
+    let original = finish(&store, service.clone(), 44).await;
+    let target = original.target.unwrap();
+    let retry = service
+        .manually_retry_delivery(44, original.operation_id, target)
+        .await
+        .unwrap()
+        .unwrap();
+    let spool = dir.path().join("nsfw.db.delivery");
+    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 1);
+    assert!(!service.cancel(44, original.operation_id).await.unwrap());
+    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 1);
+    assert!(
+        service
+            .cancel_in_chat(44, retry.operation_id, target)
+            .await
+            .unwrap()
+    );
+    assert_eq!(std::fs::read_dir(&spool).unwrap().count(), 0);
+    assert_eq!(delivery.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store
+            .get(44, retry.operation_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        OperationStatus::Cancelled
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_after_reuses_the_ready_file_without_running_the_worker_again() {
+    let (dir, store, delivery, service) = fixture_worker(false, true).await;
+    delivery.outcome.store(3, Ordering::SeqCst);
+    let metrics = yoink_application::metrics::Metrics::default();
+    let record = finish(&store, service.with_metrics(metrics.clone()), 44).await;
+    assert_eq!(record.status, OperationStatus::Succeeded);
+    assert_eq!(record.attempt, 2);
+    assert_eq!(delivery.calls.load(Ordering::SeqCst), 2);
+    let snapshot = metrics.snapshot();
+    assert_eq!(snapshot.counters["downloads_total"], 1);
+    assert_eq!(snapshot.counters["delivery_rate_limited_total"], 1);
+    assert_eq!(snapshot.counters["downloads_ok"], 1);
+    assert_eq!(snapshot.histograms["media_fetch_seconds"].count, 1);
+    let spool = dir.path().join("nsfw.db.delivery");
+    assert!(!spool.exists() || std::fs::read_dir(spool).unwrap().next().is_none());
+    store.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn metrics_count_confirmed_rejection_but_not_unknown_delivery_as_error() {
     for outcome in [1, 2] {

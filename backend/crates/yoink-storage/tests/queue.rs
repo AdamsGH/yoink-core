@@ -924,6 +924,94 @@ async fn native_legacy_target_backfill_regression() {
 }
 
 #[tokio::test]
+async fn delivery_handoff_is_fenced_restartable_and_never_replays_uncertain_sends() {
+    use yoink_storage::{ClaimPolicy, OperationStatus};
+    let fixture = common::store().await;
+    let req = request(22801, "https://example.com/staged")
+        .with_target(yoink_domain::DeliveryTarget::new(71, 22801, None, None).unwrap())
+        .unwrap();
+    let id = fixture.admit(&req, "stage", 3).await.unwrap().operation_id;
+    let lease = Duration::from_secs(30);
+    let initial = fixture
+        .claim_for_bot("download", lease, 71)
+        .await
+        .unwrap()
+        .unwrap();
+    let key = uuid::Uuid::new_v4();
+    assert!(fixture.enqueue_delivery(&initial, key).await.unwrap());
+    assert!(
+        !fixture
+            .enqueue_delivery(&initial, uuid::Uuid::new_v4())
+            .await
+            .unwrap()
+    );
+    fixture.close().await.unwrap();
+    let store = Store::open(&fixture.path(), false, Duration::from_secs(5))
+        .await
+        .unwrap();
+    store.verify_schema().await.unwrap();
+    let policy = ClaimPolicy::default();
+    assert!(store.claim("generic", lease).await.unwrap().is_none());
+    assert!(
+        store
+            .claim_for_bot("download", lease, 71)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim_delivery("wrong-bot", lease, 72, policy)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let first = store
+        .claim_delivery("upload", lease, 71, policy)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.delivery_key, Some(key));
+    assert_eq!(first.attempt, initial.attempt);
+    assert_ne!(first.lease_token, initial.lease_token);
+    assert!(!store.begin_delivery_batch(&initial, 1).await.unwrap());
+    assert!(store.begin_delivery_batch(&first, 1).await.unwrap());
+    assert!(store.begin_delivery_unit(&first, 0, 1).await.unwrap());
+    assert!(
+        store
+            .reject_delivery_unit(&first, 0, Some(Duration::ZERO))
+            .await
+            .unwrap()
+    );
+    let second = store
+        .claim_delivery("retry", lease, 71, policy)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.delivery_key, Some(key));
+    assert_eq!(second.attempt, 2);
+    assert!(store.begin_delivery_batch(&second, 1).await.unwrap());
+    assert!(store.begin_delivery_unit(&second, 0, 1).await.unwrap());
+    yoink_db::query(include_str!("fixtures/expire_operation.sql"))
+        .bind(id)
+        .execute(store.database())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .claim_delivery("recovery", lease, 71, policy)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.get(22801, id).await.unwrap().unwrap().status,
+        OperationStatus::DeliveryUnknown
+    );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn durable_batch_delivery_contract() {
     use yoink_storage::OperationStatus;
     let store = store().await;

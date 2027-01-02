@@ -3,6 +3,7 @@ mod cache_control;
 mod chat_access;
 mod cut;
 mod language;
+mod manual;
 pub use cut::{CutSession, CutStage, CutSubmission};
 pub use yoink_identity::LanguagePreference;
 pub mod cookie_oauth;
@@ -76,6 +77,7 @@ pub type DiagnosticFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
 #[derive(Clone)]
 pub struct DeliveryPresentation {
+    pub operation_id: Option<Uuid>,
     pub actor_id: u64,
     pub actor_label: Option<String>,
     pub source_url: url::Url,
@@ -190,8 +192,15 @@ impl Default for DownloadConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Lane {
+    Download,
+    Delivery,
+}
+
 #[derive(Clone)]
 pub struct DownloadService {
+    spool: yoink_executor::DeliverySpool,
     metrics: Option<Metrics>,
     store: Arc<Store>,
     identities: Arc<IdentityStore>,
@@ -388,8 +397,11 @@ impl DownloadService {
                 .map_err(|_| DownloadError::InvalidConfig)?,
         );
         let profile = ProfileStore::new(store.database().clone());
+        let mut spool_path = store.database().path().as_os_str().to_os_string();
+        spool_path.push(".delivery");
         Ok(Self {
             metrics: None,
+            spool: yoink_executor::DeliverySpool::new(spool_path.into()),
             store,
             identities,
             executor,
@@ -691,10 +703,19 @@ impl DownloadService {
             return Ok(false);
         };
         self.authorize_target(actor_id, record.target).await?;
-        self.store
-            .request_cancel(actor_id, id)
+        self.cancel_authorized(actor_id, id).await
+    }
+
+    async fn cancel_authorized(&self, actor_id: u64, id: Uuid) -> Result<bool, DownloadError> {
+        let (accepted, key) = self
+            .store
+            .cancel_with_delivery(actor_id, id)
             .await
-            .map_err(map_store)
+            .map_err(map_store)?;
+        if let Some(key) = key {
+            self.remove_delivery(key).await;
+        }
+        Ok(accepted)
     }
 
     async fn authorize_request(
@@ -735,30 +756,82 @@ impl DownloadService {
         let worker_prefix = Uuid::new_v4().simple().to_string();
         let mut workers = JoinSet::new();
         for index in 0..self.config.concurrency {
-            let service = self.clone();
-            let stop = shutdown.child_token();
-            let worker_id = format!("{worker_prefix}-{index}");
-            workers.spawn(async move { service.worker_loop(worker_id, stop).await });
+            for lane in [Lane::Download, Lane::Delivery] {
+                let service = self.clone();
+                let stop = shutdown.child_token();
+                let worker_id = format!("{worker_prefix}-{lane:?}-{index}");
+                workers.spawn(async move { service.worker_loop(worker_id, lane, stop).await });
+            }
         }
+        let spool = self.spool.clone();
+        let stop = shutdown.child_token();
+        workers.spawn(async move {
+            let mut tick = time::interval(Duration::from_secs(900));
+            loop {
+                tokio::select! {
+                    _ = stop.cancelled() => return Ok(()),
+                    _ = tick.tick() => if spool.sweep().await.is_err() {
+                        tracing::warn!("delivery spool cleanup failed");
+                    }
+                }
+            }
+        });
         supervise_workers(&mut workers, &shutdown).await
+    }
+
+    async fn remove_delivery(&self, key: Uuid) {
+        if self.spool.remove(key).await.is_err() {
+            tracing::warn!("delivery file cleanup failed");
+        }
     }
 
     async fn worker_loop(
         &self,
         worker_id: String,
+        lane: Lane,
         shutdown: CancellationToken,
     ) -> Result<(), DownloadError> {
         loop {
             if shutdown.is_cancelled() {
                 return Ok(());
             }
-            let claim = tokio::select! {
-                _ = shutdown.cancelled() => return Ok(()),
-                result = self.store.claim_for_bot_bounded(&worker_id, self.config.lease, self.delivery.bot_id(), self.config.claim) => result.map_err(map_store)?,
-            };
+            let bot = self.delivery.bot_id();
+            let claim = match lane {
+                Lane::Download => {
+                    self.store
+                        .claim_for_bot_bounded(
+                            &worker_id,
+                            self.config.lease,
+                            bot,
+                            self.config.claim,
+                        )
+                        .await
+                }
+                Lane::Delivery => {
+                    self.store
+                        .claim_delivery(&worker_id, self.config.lease, bot, self.config.claim)
+                        .await
+                }
+            }
+            .map_err(map_store)?;
             match claim {
                 Some(claim) => {
+                    let key = claim.delivery_key;
+                    let actor = claim.request.actor_id();
+                    let id = claim.operation_id;
                     self.process_claim(claim, shutdown.child_token()).await?;
+                    if let Some(key) = key.filter(|key| !key.is_nil())
+                        && let Ok(Some(record)) = self.store.get(actor, id).await
+                        && matches!(
+                            record.status,
+                            yoink_storage::OperationStatus::Succeeded
+                                | yoink_storage::OperationStatus::Failed
+                                | yoink_storage::OperationStatus::Cancelled
+                                | yoink_storage::OperationStatus::DeliveryPartial
+                        )
+                    {
+                        self.remove_delivery(key).await;
+                    }
                 }
                 None => {
                     tokio::select! {
@@ -830,7 +903,8 @@ impl DownloadService {
             DomainMediaMode::Formats | DomainMediaMode::Links | DomainMediaMode::AudioLinks
         );
         let mut cached_revision = None;
-        let cache_hit = if !is_formats
+        let cache_hit = if claim.delivery_key.is_none_or(|key| key.is_nil())
+            && !is_formats
             && cache::cache_read_enabled(self.config.cache_ttl, claim.cache_bypassed)
         {
             match self.store.lookup_media_cache(&claim.request).await {
@@ -856,13 +930,55 @@ impl DownloadService {
         } else {
             None
         };
-        let work_started = std::time::Instant::now();
         let mut worker_timings = None;
-        let artifacts: Vec<DeliveryArtifact> = if let Some(media) = cache_hit {
-            if let Some(metrics) = &self.metrics {
-                metrics.increment(Counter::CacheHits, 1);
+        let artifacts: Vec<DeliveryArtifact> = if let Some(key) = claim.delivery_key {
+            if key.is_nil() {
+                let Some(media) = cache_hit else {
+                    self.store
+                        .return_to_download(&claim)
+                        .await
+                        .map_err(map_store)?;
+                    return Ok(());
+                };
+                if let Some(metrics) = &self.metrics {
+                    metrics.increment(Counter::CacheHits, 1);
+                }
+                media.into_iter().map(DeliveryArtifact::Cached).collect()
+            } else {
+                match self
+                    .spool
+                    .load_bounded(key, executor.artifact_limits())
+                    .await
+                {
+                    Ok((items, timings)) => {
+                        worker_timings = timings;
+                        items.into_iter().map(DeliveryArtifact::Upload).collect()
+                    }
+                    Err(ExecutorError::Io) => {
+                        tracing::warn!(operation_id = %claim.operation_id, "staged delivery expired or missing; downloading again");
+                        self.store
+                            .return_to_download(&claim)
+                            .await
+                            .map_err(map_store)?;
+                        return Ok(());
+                    }
+                    Err(_) => {
+                        tracing::warn!(operation_id = %claim.operation_id, "delivery files unavailable");
+                        self.store
+                            .fail_with_code(&claim, false, Some("resource_limit"))
+                            .await
+                            .map_err(map_store)?;
+                        return Ok(());
+                    }
+                }
             }
-            media.into_iter().map(DeliveryArtifact::Cached).collect()
+        } else if cache_hit.is_some() {
+            // A nil key requests another validated cache lookup, never a disk path.
+            self.store
+                .enqueue_delivery(&claim, Uuid::nil())
+                .await
+                .map_err(map_store)?;
+            return Ok(());
         } else {
             let worker_request = match worker_request(&claim, credentials) {
                 Ok(request) => request,
@@ -936,8 +1052,7 @@ impl DownloadService {
                     }
                 }
             };
-            worker_timings = result.timings;
-            if let Some(timing) = worker_timings {
+            if let Some(timing) = result.timings {
                 tracing::info!(
                     operation_id = %claim.operation_id,
                     attempt = claim.attempt,
@@ -947,11 +1062,31 @@ impl DownloadService {
                     "media worker completed"
                 );
             }
-            result
-                .artifacts
-                .into_iter()
-                .map(DeliveryArtifact::Upload)
-                .collect()
+            let key = Uuid::new_v4();
+            if result.artifacts.is_empty()
+                || result.artifacts.len() > 100
+                || self
+                    .spool
+                    .save(key, &result.artifacts, result.timings)
+                    .await
+                    .is_err()
+            {
+                tracing::warn!(operation_id = %claim.operation_id, "cannot stage delivery files");
+                self.store
+                    .fail_with_code(&claim, false, Some("resource_limit"))
+                    .await
+                    .map_err(map_store)?;
+                return Ok(());
+            }
+            if !self
+                .store
+                .enqueue_delivery(&claim, key)
+                .await
+                .map_err(map_store)?
+            {
+                self.remove_delivery(key).await;
+            }
+            return Ok(());
         };
         if artifacts.is_empty() || artifacts.len() > 100 {
             drop(heartbeat);
@@ -1174,6 +1309,7 @@ impl DownloadService {
                 spoiler,
                 (claim.request.media_mode() != DomainMediaMode::Formats).then(|| {
                     DeliveryPresentation {
+                        operation_id: Some(claim.operation_id),
                         actor_id: claim.request.actor_id(),
                         actor_label,
                         source_url: claim.request.source_url().clone(),
@@ -1192,6 +1328,11 @@ impl DownloadService {
             );
             tokio::pin!(delivery);
             let deadline = time::sleep(self.config.delivery_timeout);
+            let drain = async {
+                shutdown.cancelled().await;
+                time::sleep(self.config.heartbeat_interval).await;
+            };
+            tokio::pin!(drain);
             tokio::pin!(deadline);
             let mut heartbeat_closed = false;
             let mut heartbeat_failed = false;
@@ -1209,7 +1350,8 @@ impl DownloadService {
                             _ => DeliveryOutcome::Unknown,
                         };
                     }
-                    _ = &mut deadline => { activity_cancel.cancel(); break DeliveryOutcome::Unknown; },
+                    _ = &mut deadline => { activity_cancel.cancel(); break DeliveryOutcome::TimedOut; },
+                    _ = &mut drain => { activity_cancel.cancel(); break DeliveryOutcome::Unknown; },
                     event = heartbeat_rx.recv(), if !heartbeat_closed => match event {
                         Some(HeartbeatEvent::Database | HeartbeatEvent::Stale) => { heartbeat_failed = true; activity_cancel.cancel(); },
                         Some(HeartbeatEvent::Cancelled) => { cancellation_seen = true; activity_cancel.cancel(); },
@@ -1219,6 +1361,19 @@ impl DownloadService {
             };
             let elapsed = send_started.elapsed();
             delivery_time += elapsed;
+            if let Some(metrics) = &self.metrics {
+                let reason = match &outcome {
+                    DeliveryOutcome::Delivered(_) => None,
+                    DeliveryOutcome::TimedOut => Some(Counter::DeliveryTimeout),
+                    DeliveryOutcome::Unknown => Some(Counter::DeliveryUnknown),
+                    DeliveryOutcome::Rejected => Some(Counter::DeliveryRejected),
+                    DeliveryOutcome::InvalidFileId => Some(Counter::DeliveryInvalidFile),
+                    DeliveryOutcome::RetryAfter(_) => Some(Counter::DeliveryRateLimited),
+                };
+                if let Some(reason) = reason {
+                    metrics.increment(reason, 1);
+                }
+            }
             tracing::info!(
                 operation_id = %claim.operation_id,
                 attempt = claim.attempt,
@@ -1382,10 +1537,19 @@ impl DownloadService {
                     );
                 }
                 metrics.observe(Histogram::TelegramDelivery, delivery_time.as_secs_f64());
-                metrics.observe(
-                    Histogram::DownloadDuration,
-                    work_started.elapsed().as_secs_f64(),
-                );
+                if let Ok(Some(record)) = self
+                    .store
+                    .get(claim.request.actor_id(), claim.operation_id)
+                    .await
+                {
+                    metrics.observe(
+                        Histogram::DownloadDuration,
+                        (record.updated_at - record.created_at)
+                            .to_std()
+                            .unwrap_or_default()
+                            .as_secs_f64(),
+                    );
+                }
             } else if work_failed {
                 metrics.increment(Counter::DownloadsError, 1);
             }
@@ -1570,6 +1734,7 @@ enum HeartbeatEvent {
     Database,
 }
 enum DeliveryOutcome {
+    TimedOut,
     Delivered(Vec<DeliveredMedia>),
     InvalidFileId,
     Rejected,
@@ -1797,7 +1962,7 @@ fn validate_config(config: &DownloadConfig) -> Result<(), DownloadError> {
         || config.heartbeat_interval.is_zero()
         || config.poll_interval < Duration::from_millis(10)
         || config.delivery_timeout.is_zero()
-        || config.delivery_timeout > config.lease
+        || config.delivery_timeout > Duration::from_secs(600)
         || config.cache_ttl > Duration::from_secs(31_536_000)
         || config.cache_ttl.subsec_nanos() != 0
         || config
@@ -1866,6 +2031,7 @@ mod tests {
     #[test]
     fn worker_request_preserves_oauth_only_credentials() {
         let claim = Claim {
+            delivery_key: None,
             operation_id: Uuid::new_v4(),
             attempt: 1,
             lease_token: Uuid::new_v4(),
@@ -2033,7 +2199,7 @@ mod tests {
         config.poll_interval = Duration::from_millis(9);
         assert_eq!(validate_config(&config), Err(DownloadError::InvalidConfig));
         config = valid_config();
-        config.delivery_timeout = config.lease + Duration::from_millis(1);
+        config.delivery_timeout = Duration::from_secs(601);
         assert_eq!(validate_config(&config), Err(DownloadError::InvalidConfig));
         config = valid_config();
         config.admission.max_attempts = 0;

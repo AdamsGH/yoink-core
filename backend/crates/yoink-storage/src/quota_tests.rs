@@ -573,7 +573,7 @@ async fn active_transactional_race_cross_bot_and_retries_release_without_chargin
     let claim = a.or(b).unwrap();
     store.fail(&claim, true).await.unwrap();
     let next = store
-        .claim_filtered("c", Duration::from_secs(60), None, bounded)
+        .claim_filtered("c", Duration::from_secs(60), None, bounded, false)
         .await
         .unwrap()
         .unwrap();
@@ -585,7 +585,7 @@ async fn active_transactional_race_cross_bot_and_retries_release_without_chargin
     store.acknowledge_cancel(&next).await.unwrap();
     assert!(
         store
-            .claim_filtered("d", Duration::from_secs(60), None, bounded)
+            .claim_filtered("d", Duration::from_secs(60), None, bounded, false)
             .await
             .unwrap()
             .is_some()

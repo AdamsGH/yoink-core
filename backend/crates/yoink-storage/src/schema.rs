@@ -11,7 +11,7 @@ struct Migration {
     expected_tables: usize,
 }
 
-const MIGRATIONS: [Migration; 27] = [
+const MIGRATIONS: [Migration; 28] = [
     Migration {
         version: 1,
         sql: include_str!("../migrations-turso/0001_runtime.sql"),
@@ -149,6 +149,11 @@ const MIGRATIONS: [Migration; 27] = [
     Migration {
         version: 27,
         sql: include_str!("../migrations-turso/0027_operation_failure.sql"),
+        expected_tables: 76,
+    },
+    Migration {
+        version: 28,
+        sql: include_str!("../migrations-turso/0028_delivery_queue.sql"),
         expected_tables: 76,
     },
 ];

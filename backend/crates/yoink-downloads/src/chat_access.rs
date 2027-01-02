@@ -72,10 +72,7 @@ impl DownloadService {
         if self.status_in_chat(actor_id, id, current).await?.is_none() {
             return Ok(false);
         }
-        self.store
-            .request_cancel(actor_id, id)
-            .await
-            .map_err(map_store)
+        self.cancel_authorized(actor_id, id).await
     }
 
     pub(super) async fn authorize_target(

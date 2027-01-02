@@ -14,6 +14,7 @@ Send a supported media URL to the bot or use an explicit download command. The n
 /link URL
 /job UUID
 /cancel UUID
+/retry UUID
 ```
 
 `/list` returns a source format report. `/link` returns guarded stream URLs privately without downloading the media. Provider support does not guarantee that a particular URL is accessible.
@@ -34,4 +35,4 @@ Personal cookies can enable authenticated provider access. They remain secrets a
 
 [Download history](history.md) combines imported logs with native operations. A retry creates a new authorized attempt using current settings.
 
-An unknown delivery result must not be retried automatically. Check the destination before submitting another download.
+Yoink does not automatically retry an unconfirmed delivery. Check the destination before [confirming a retry](compatibility.md#progress-message-lifecycle).

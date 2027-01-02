@@ -18,6 +18,7 @@ Engine support, an exposed command, and successful live-provider delivery are se
 | `/subs URL` | Standalone subtitle documents. |
 | `/cut URL START END` | Immediate clip request. |
 | `/job UUID`, `/cancel UUID` | Caller-owned operation inspection or cancellation. |
+| `/retry UUID` | Check whether an unconfirmed download can be retried. |
 
 Unknown or malformed arguments create no operation. Credentials and source query values stay out of public errors.
 
@@ -140,7 +141,7 @@ Global bans override local grants. Group enablement and topic policy also apply 
 
 Replies, uploads, albums, and cached sends retain the original chat/topic. There is no silent redirect to the actor's private chat or General topic.
 
-`/job` and `/cancel` require the original actor, bot, chat, and topic. A receipt for another destination remains unconfirmed.
+`/job`, `/cancel` and `/retry` require the original actor, bot, chat, and topic. A receipt for another destination remains unconfirmed.
 
 ## Progress-message lifecycle
 
@@ -148,7 +149,11 @@ Confirmed private success removes eligible source input and progress notices. Gr
 
 An input reference does not authorize editing a bot message. Unknown message IDs cannot be guessed or reconstructed.
 
-Progress edits are separate from media sends. Safe edit retries do not authorize repeating an uncertain upload.
+Progress edits are separate from media sends. Waiting for confirmation means the client finished reading the outgoing request body. Telegram has not yet returned a receipt.
+
+If delivery remains unconfirmed, check the chat first. Telegram may have delivered the files even if Yoink lost the response. Reply to the original request or its status message with `/retry`. To accept the risk of duplicates, reply to that same message with `/retry confirm`. With an operation ID, use `/retry UUID` and then `/retry UUID confirm`.
+
+Repeated confirmations create at most one new operation per original. Yoink checks access and quotas again. It can reuse retained files when the source, credentials and settings still match. It refuses retries after any confirmed file or a consumed explicit NSFW mark.
 
 ## Versioned automatic provider routing
 

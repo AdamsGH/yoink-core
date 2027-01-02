@@ -181,10 +181,14 @@ test('Music, Stats imports and metrics document actual response and intake shape
   assert.deepEqual(Object.keys(response('/api/v1/music/me/stats').properties).sort(), ['by_day', 'today', 'top_artists', 'top_platforms', 'total', 'this_week'].sort());
   const metrics = response('/metrics');
   assert.deepEqual(Object.keys(metrics.properties).sort(), ['counters', 'histograms', 'uptime_seconds']);
-  assert.equal(Object.keys(metrics.properties.counters.properties).length, 8);
+  assert.deepEqual(Object.keys(metrics.properties.counters.properties).sort(), [
+    'api_requests_total', 'api_errors_total', 'downloads_total', 'downloads_ok', 'downloads_error',
+    'download_bytes_total', 'rate_limited', 'cache_hits', 'delivery_timeout_total', 'delivery_unknown_total',
+    'delivery_rejected_total', 'delivery_invalid_file_total', 'delivery_rate_limited_total',
+  ].sort());
   assert.deepEqual(Object.keys(metrics.properties.histograms.properties).sort(), [
     'api_response_seconds', 'download_duration_seconds', 'media_fetch_seconds',
-    'media_processing_seconds', 'telegram_delivery_seconds',
+    'media_processing_seconds', 'telegram_ack_seconds', 'telegram_delivery_seconds', 'telegram_upload_seconds',
   ]);
   const imported = response('/api/v1/stats/import', 'post');
   assert.deepEqual(imported.properties.status.enum, ['running', 'done', 'error']);

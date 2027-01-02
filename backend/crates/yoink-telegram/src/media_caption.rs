@@ -145,6 +145,7 @@ mod tests {
 
     fn presentation() -> DeliveryPresentation {
         DeliveryPresentation {
+            operation_id: None,
             actor_id: 42,
             actor_label: None,
             source_url: "https://example.com/watch?v=1&lang=en".parse().unwrap(),

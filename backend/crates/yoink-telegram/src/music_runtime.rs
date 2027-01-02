@@ -9,6 +9,8 @@ use yoink_identity::IdentityStore;
 use yoink_music::*;
 use yoink_storage::{Store, StoreError, TextEffect, TextIdentity, TextOutcome};
 
+use crate::media_transport;
+
 #[derive(Clone, Copy)]
 pub struct MusicTransportBudget {
     pub timeout: Duration,
@@ -17,6 +19,7 @@ pub struct MusicTransportBudget {
 #[derive(Clone)]
 pub struct NativeMusicDelivery {
     bot: Bot,
+    media_bot: media_transport::MediaClient,
     bot_id: i64,
     budget: MusicTransportBudget,
 }
@@ -24,17 +27,23 @@ impl NativeMusicDelivery {
     pub fn new(bot: Bot, bot_id: i64, budget: MusicTransportBudget) -> Result<Self, MusicError> {
         if bot_id <= 0
             || budget.timeout.is_zero()
-            || budget.timeout > Duration::from_secs(60)
+            || budget.timeout > Duration::from_secs(600)
             || !(1024..=crate::text::MAX_TEXT_RESPONSE_BYTES).contains(&budget.response_bytes)
         {
             return Err(MusicError::InvalidInput);
         }
         Ok(Self {
+            media_bot: bot.clone().into(),
             bot,
             bot_id,
             budget,
         })
     }
+    pub(super) fn with_media_bot(mut self, bot: media_transport::MediaClient) -> Self {
+        self.media_bot = bot;
+        self
+    }
+
     fn request(&self, method: &str) -> reqwest::RequestBuilder {
         let mut endpoint = self.bot.api_url();
         endpoint.set_path(&format!("/bot{}/{method}", self.bot.token()));
@@ -46,7 +55,7 @@ impl NativeMusicDelivery {
         &self,
         request: reqwest::RequestBuilder,
     ) -> Result<serde_json::Value, MusicError> {
-        tokio::time::timeout(self.budget.timeout, async {
+        tokio::time::timeout(self.budget.timeout.min(Duration::from_secs(30)), async {
             let mut response = request
                 .send()
                 .await
@@ -273,55 +282,167 @@ impl MusicAudioDelivery for NativeMusicDelivery {
         caption: MusicCard,
         artifact: MusicAudioArtifact,
     ) -> MusicFuture<'_, AudioReceipt> {
+        self.send_checked(target, title, artist, caption, artifact, None)
+    }
+}
+
+impl NativeMusicDelivery {
+    fn send_checked<'a>(
+        &'a self,
+        target: AudioTarget,
+        title: String,
+        artist: Option<String>,
+        caption: MusicCard,
+        artifact: MusicAudioArtifact,
+        authorization: Option<&'a AuthorizedAudio>,
+    ) -> MusicFuture<'a, AudioReceipt> {
         Box::pin(async move {
             if target.bot_id != self.bot_id {
                 return Err(MusicError::DeliveryRejected);
             }
-            let mut form = reqwest::multipart::Form::new()
-                .text("chat_id", target.chat_id.to_string())
-                .text(
-                    "reply_parameters",
-                    serde_json::json!({"message_id":target.incoming_message_id}).to_string(),
-                )
-                .text("title", title)
-                .text("caption", caption.text.clone())
-                .text(
-                    "caption_entities",
-                    serde_json::to_string(&entities(&caption))
+            let deadline = tokio::time::Instant::now() + self.budget.timeout;
+            tokio::time::timeout_at(deadline, async {
+                let mut retry = true;
+                loop {
+                    if let Some(auth) = authorization {
+                        auth.runtime.require(auth.actor).await?;
+                    }
+                    let result = self
+                        .audio_attempt(target, &title, artist.as_deref(), &caption, &artifact)
+                        .await;
+                    match result {
+                        Ok(AudioAttempt::Receipt(mut value)) => {
+                            // Teloxide's custom MIME decoder accepts null but not an omitted field.
+                            if let Some(audio) =
+                                value.get_mut("audio").and_then(|v| v.as_object_mut())
+                            {
+                                audio.entry("mime_type").or_insert(serde_json::Value::Null);
+                            }
+                            let message = self.receipt(value, target)?;
+                            let audio = message.audio().ok_or(MusicError::DeliveryUnknown)?;
+                            return Ok(AudioReceipt {
+                                message_id: message.id.0,
+                                file_id: Some(audio.file.id.0.clone()),
+                            });
+                        }
+                        Ok(AudioAttempt::RetryAfter {
+                            delay,
+                            can_reuse_file,
+                        }) if retry && can_reuse_file => {
+                            let remaining =
+                                deadline.saturating_duration_since(tokio::time::Instant::now());
+                            if delay >= remaining {
+                                return Err(MusicError::DeliveryRejected);
+                            }
+                            // The full multipart body finished before the explicit rejection.
+                            // No reader from the first request can still move the shared cursor.
+                            if let MusicAudioArtifact::Upload(upload) = &artifact {
+                                use std::io::Seek;
+                                upload
+                                    .file()
+                                    .rewind()
+                                    .map_err(|_| MusicError::DeliveryRejected)?;
+                            }
+                            tracing::info!(
+                                retry_after_secs = delay.as_secs(),
+                                "Telegram music audio rate limited"
+                            );
+                            retry = false;
+                            tokio::time::sleep(delay).await;
+                        }
+                        Ok(AudioAttempt::RetryAfter { .. }) => {
+                            return Err(MusicError::DeliveryRejected);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            })
+            .await
+            .unwrap_or(Err(MusicError::DeliveryUnknown))
+        })
+    }
+}
+
+enum AudioAttempt {
+    Receipt(serde_json::Value),
+    RetryAfter {
+        delay: Duration,
+        can_reuse_file: bool,
+    },
+}
+
+impl NativeMusicDelivery {
+    async fn audio_attempt(
+        &self,
+        target: AudioTarget,
+        title: &str,
+        artist: Option<&str>,
+        caption: &MusicCard,
+        artifact: &MusicAudioArtifact,
+    ) -> Result<AudioAttempt, MusicError> {
+        let mut form = reqwest::multipart::Form::new()
+            .text("chat_id", target.chat_id.to_string())
+            .text(
+                "reply_parameters",
+                serde_json::json!({"message_id":target.incoming_message_id}).to_string(),
+            )
+            .text("title", title.to_owned())
+            .text("caption", caption.text.clone())
+            .text(
+                "caption_entities",
+                serde_json::to_string(&entities(caption))
+                    .map_err(|_| MusicError::DeliveryRejected)?,
+            );
+        if let Some(topic) = target.topic_id {
+            form = form.text("message_thread_id", topic.to_string());
+        }
+        if let Some(artist) = artist {
+            form = form.text("performer", artist.to_owned());
+        }
+        let streaming = matches!(artifact, MusicAudioArtifact::Upload(_));
+        form = match artifact {
+            MusicAudioArtifact::Cached(id) => form.text("audio", id.clone()),
+            MusicAudioArtifact::Upload(artifact) => {
+                let size = artifact.size_bytes;
+                let file = tokio::fs::File::from_std(
+                    artifact
+                        .file()
+                        .try_clone()
                         .map_err(|_| MusicError::DeliveryRejected)?,
                 );
-            if let Some(topic) = target.topic_id {
-                form = form.text("message_thread_id", topic.to_string());
+                let part =
+                    reqwest::multipart::Part::stream_with_length(reqwest::Body::from(file), size)
+                        .file_name("music.mp3")
+                        .mime_str("audio/mpeg")
+                        .map_err(|_| MusicError::DeliveryRejected)?;
+                form.part("audio", part)
             }
-            if let Some(artist) = artist {
-                form = form.text("performer", artist);
-            }
-            form = match artifact {
-                MusicAudioArtifact::Cached(id) => form.text("audio", id),
-                MusicAudioArtifact::Upload(artifact) => {
-                    let size = artifact.size_bytes;
-                    let file = tokio::fs::File::from_std(artifact.into_file());
-                    let part = reqwest::multipart::Part::stream_with_length(
-                        reqwest::Body::from(file),
-                        size,
-                    )
-                    .file_name("music.mp3")
-                    .mime_str("audio/mpeg")
-                    .map_err(|_| MusicError::DeliveryRejected)?;
-                    form.part("audio", part)
+        };
+        media_transport::send(
+            &self.media_bot,
+            "sendAudio",
+            form,
+            streaming,
+            None,
+            self.budget.response_bytes,
+            |status, value, complete| {
+                if let Some(delay) = value.retry_after(status) {
+                    return Ok(AudioAttempt::RetryAfter {
+                        delay,
+                        can_reuse_file: !streaming || complete,
+                    });
                 }
-            };
-            let message = self.receipt(
-                self.receive(self.request("sendAudio").multipart(form))
-                    .await?,
-                target,
-            )?;
-            let audio = message.audio().ok_or(MusicError::DeliveryUnknown)?;
-            Ok(AudioReceipt {
-                message_id: message.id.0,
-                file_id: Some(audio.file.id.0.clone()),
-            })
-        })
+                if value.rejection(status) {
+                    return Err(MusicError::DeliveryRejected);
+                }
+                if !value.success(status) {
+                    return Err(MusicError::DeliveryUnknown);
+                }
+                Ok(AudioAttempt::Receipt(value.result.unwrap_or_default()))
+            },
+        )
+        .await
+        .map_err(|_| MusicError::DeliveryUnknown)?
     }
 }
 
@@ -840,13 +961,9 @@ impl MusicAudioDelivery for AuthorizedAudio {
         caption: MusicCard,
         artifact: MusicAudioArtifact,
     ) -> MusicFuture<'_, AudioReceipt> {
-        Box::pin(async move {
-            self.runtime.require(self.actor).await?;
-            self.runtime
-                .delivery
-                .send(target, title, artist, caption, artifact)
-                .await
-        })
+        self.runtime
+            .delivery
+            .send_checked(target, title, artist, caption, artifact, Some(self))
     }
 }
 #[cfg(test)]

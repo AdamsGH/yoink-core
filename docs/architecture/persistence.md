@@ -28,17 +28,23 @@ Keys are non-empty ASCII, at most 128 bytes, and contain no control characters. 
 
 ## Claims, leases, and cancellation
 
-Workers claim queued rows in creation order. A claim increments the attempt and records worker ID, random lease token, and expiry. Heartbeat and state transitions require the matching operation, attempt, worker, and lease token, plus a live lease. Stale claimants cannot change durable state. This fences queue updates, not external effects.
+Download and delivery workers claim separate sets of queued rows in availability order. Each claim records a worker ID, random lease token and expiry. Handoff renews ownership without spending another attempt. Heartbeat and state transitions require the matching operation, attempt, worker, and lease token, plus a live lease. Stale claimants cannot change durable state. This fences queue updates, not external effects.
 
 Cancellation is recorded for the owning actor. Queued work is cancelled in storage. During download, cancellation stops and reaps the worker before acknowledging cancellation. Once Telegram upload starts, delivery outcome wins. The service waits for the result or bounded timeout. Mid-send cancellation does not authorize retrying an uncertain upload.
 
 ## Delivery state and uncertainty
 
+Migration 28 adds a delivery key to each staged operation. Download workers write validated files beside the database in `<database>.delivery/` before committing the key. Delivery workers reopen the files, verify their checksums and recheck authorization and content policy. Cached sends use a reserved nil key and repeat the cache lookup instead. Each pool has `YOINK_RUST_DOWNLOAD_CONCURRENCY` workers. They share the existing admission and per-actor limits.
+
+The private directory holds up to 128 batches and 32 GiB. Successful sends release their files. Unconfirmed files expire after 24 hours. Cleanup runs on startup, every 15 minutes and before staging a new batch. Database backups exclude these files. If a staged batch is missing, a pending operation can download it again. A corrupt batch fails validation.
+
+Telegram media requests allow 10 seconds to connect and 30 seconds without progress while streaming. The client then waits up to 120 seconds for acknowledgement. The default overall limit per delivery unit is 600 seconds (`YOINK_RUST_DELIVERY_TIMEOUT_SECS`). Lease renewal continues independently. Logs separate upload and acknowledgement durations. A local HTTP body completion does not prove that Telegram accepted the message.
+
 The queue enters `delivering` before `sendDocument` or another Telegram delivery request. Each delivery unit has a durable journal state before send. A valid success response is recorded with its message IDs. A known rejection is definitive.
 
 Unrecognized errors, dropped/ambiguous responses, timeouts, crashes, or stale in-flight leases produce terminal `delivery_unknown` and are not automatically resent. Confirmed prefixes remain recorded and are not replayed. Durable fencing cannot make Telegram delivery exactly once.
 
-When `/job <UUID>` reports `delivery_unknown`, check the chat before submitting a new request. A new operation could duplicate a send Telegram accepted when its response was lost.
+After an explicit Telegram rate limit, a job with no confirmed files can reuse its staged batch after the requested delay. The attempt limit still applies. For an unknown result, check the chat before using [manual retry](../features/downloads/compatibility.md#progress-message-lifecycle).
 
 ## Outage recovery and backups
 

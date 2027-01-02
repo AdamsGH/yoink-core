@@ -31,6 +31,9 @@ const MAX_ARTIFACTS: usize = 100;
 const MAX_SNIFF_BYTES: usize = 64;
 
 mod clip_preview;
+mod delivery_spool;
+
+pub use delivery_spool::DeliverySpool;
 
 #[derive(Clone)]
 pub struct Executor {

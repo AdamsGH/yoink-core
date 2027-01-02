@@ -45,6 +45,8 @@ export async function runPresentationScenarios(context) {
       first = await h.submit(`/video ${url}`);
       await waitFor(() => media()?.status === 'hold-success', 'held successful media upload');
       await waitFor(() => actions(first.callStart).length >= 2, 'native uploading status refresh', 12000);
+      await waitFor(async () => (await h.progressEdits(first.operationId)).some(call =>
+        call.data.text.startsWith('Waiting for Telegram to confirm delivery.')), 'waiting for Telegram receipt');
       const status = actions(first.callStart);
       assert(status[1].receivedAt - status[0].receivedAt >= 3900, 'upload status must refresh without flooding');
       assert(!botApi.calls.slice(first.callStart).some(call => call.method === 'deletemessage'), 'messages must remain until confirmed delivery');

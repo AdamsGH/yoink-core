@@ -67,6 +67,7 @@ const MEDIA: &[(&str, Key)] = &[
     ("image", Key::MenuImage),
     ("job", Key::MenuJob),
     ("cancel", Key::MenuCancel),
+    ("retry", Key::MenuManualRetry),
     ("nsfw", Key::MenuNsfw),
 ];
 const EXTENDED: &[(&str, Key)] = &[

@@ -793,6 +793,40 @@ async fn audio_upload_open_descriptor_cached_and_authoritative_replay() {
     );
 }
 #[tokio::test]
+async fn audio_upload_reuses_the_full_artifact_only_after_explicit_retry_after() {
+    let (listener, bot) = wire().await;
+    let f = fixture(bot, true).await;
+    let server = tokio::spawn(async move {
+        let (mut first, _) = listener.accept().await.unwrap();
+        let (head, body) = request(&mut first).await;
+        assert!(head.contains("sendAudio"));
+        assert!(String::from_utf8(body).unwrap().contains("ID3fixtureaudio"));
+        let rejected = r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}}"#;
+        let rejected_at = tokio::time::Instant::now();
+        first
+            .write_all(format!("HTTP/1.1 429 Too Many Requests\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rejected}", rejected.len()).as_bytes())
+            .await
+            .unwrap();
+        let (mut second, _) = listener.accept().await.unwrap();
+        assert!(rejected_at.elapsed() >= Duration::from_secs(1));
+        let (head, body) = request(&mut second).await;
+        assert!(head.contains("sendAudio"));
+        assert!(String::from_utf8(body).unwrap().contains("ID3fixtureaudio"));
+        let mut r = receipt(77, 42, None);
+        r["audio"] = json!({"file_id":"native-file","file_unique_id":"unique","duration":1});
+        response(&mut second, r).await;
+    });
+    assert_eq!(
+        f.runtime
+            .send_audio(audio_command(&track(), 11))
+            .await
+            .unwrap(),
+        AudioOutcome::Confirmed(77)
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn lost_audio_receipt_is_unknown_and_never_retried() {
     let (listener, bot) = wire().await;
     let f = fixture(bot, true).await;

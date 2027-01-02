@@ -15,10 +15,10 @@ fn cached_clip_cover_is_only_a_file_id_and_respects_spoilers() {
         .with_cover_file_id(Some("cover-id".into()))
         .unwrap();
     let artifact = DeliveryArtifact::Cached(cached);
-    let images = clip_images(&artifact, false).unwrap();
+    let images = clip_images(&artifact, false, &mut Attachments::default()).unwrap();
     assert!(images.thumbnail.is_none());
     assert_eq!(serde_json::to_value(images.cover).unwrap(), "cover-id");
-    assert!(clip_images(&artifact, true).is_none());
+    assert!(clip_images(&artifact, true, &mut Attachments::default()).is_none());
 }
 
 async fn artifacts(count: usize) -> Vec<DeliveryArtifact> {
@@ -254,6 +254,7 @@ async fn exercise_fresh_clip_upload(count: usize, reject_preview: bool, spoiler:
         reqwest::Client::builder().no_proxy().build().unwrap(),
     )
     .set_api_url(format!("http://{address}/").parse().unwrap());
+    let bot = media_transport::MediaClient::from(bot);
     let target = DeliveryTarget::new(123, 43, None, None).unwrap();
     let kinds = vec![MediaKind::Video; count];
     let messages = if count == 1 {
@@ -269,7 +270,7 @@ async fn exercise_fresh_clip_upload(count: usize, reject_preview: bool, spoiler:
         .await
         .map(|message| vec![message])
     } else {
-        send_group(&bot, target, &kinds, artifacts, None, spoiler, None).await
+        send_group(&bot, target, (&kinds, artifacts), None, spoiler, None, None).await
     }
     .unwrap();
     let receipts = validate_messages(messages, &kinds, 43, None, true).unwrap();

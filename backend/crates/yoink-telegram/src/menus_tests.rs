@@ -81,8 +81,9 @@ fn catalog_is_native_localized_unique_and_never_elevates_ordinary_users() {
         group: false,
     };
     let expected = [
-        "start", "help", "lang", "download", "video", "audio", "image", "job", "cancel", "nsfw",
-        "playlist", "cut", "subs", "list", "settings", "format", "quality", "cookie", "proxy",
+        "start", "help", "lang", "download", "video", "audio", "image", "job", "cancel", "retry",
+        "nsfw", "playlist", "cut", "subs", "list", "settings", "format", "quality", "cookie",
+        "proxy",
     ];
     for language in [Language::English, Language::Russian] {
         assert_eq!(names(&catalog(ordinary, language)), expected);
@@ -99,7 +100,7 @@ fn catalog_is_native_localized_unique_and_never_elevates_ordinary_users() {
             },
             language,
         );
-        assert_eq!(owner.len(), 21);
+        assert_eq!(owner.len(), 22);
         let mut unique = std::collections::HashSet::new();
         for command in &owner {
             assert!(unique.insert(&command.command));

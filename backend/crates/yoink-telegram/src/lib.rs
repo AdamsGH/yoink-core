@@ -61,12 +61,15 @@ pub use product_dispatch::TelegramHandlerLifecycle;
 pub mod confirmation_hold;
 mod insight_lifecycle;
 mod markdown;
+mod media_transport;
 mod plain_url;
 mod preview;
 mod progress;
 mod proxy;
 mod quality;
+mod retry;
 mod sender;
+pub use media_transport::awaiting_ack;
 pub mod text;
 pub use inbox_runtime::{InboxRuntime, InboxRuntimeConfig};
 pub use text::TextDelivery;
@@ -125,6 +128,7 @@ struct TelegramIdentity {
 /// Telegram long polling with owner-private controls and trusted private-user downloads.
 pub struct TelegramAdapter {
     bot: Bot,
+    media_bot: media_transport::MediaClient,
     owner_id: u64,
     bot_id: u64,
     bot_username: String,
@@ -177,10 +181,18 @@ impl TelegramAdapter {
             .build()
             .map_err(|_| TelegramError::BotInitializationFailed)?;
         let mut bot = Bot::with_client(token.clone(), http_client.clone());
+        let media_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(media_transport::CONNECT_TIMEOUT)
+            .build()
+            .map_err(|_| TelegramError::BotInitializationFailed)?;
+        let mut media_bot = Bot::with_client(token.clone(), media_client);
         let api_origin = api_url
             .clone()
             .unwrap_or_else(|| Url::parse("https://api.telegram.org/").expect("static URL"));
         if let Some(api_url) = api_url {
+            media_bot = media_bot.set_api_url(api_url.clone());
             bot = bot.set_api_url(api_url);
         }
 
@@ -204,6 +216,10 @@ impl TelegramAdapter {
 
         Ok(Self {
             bot,
+            media_bot: media_transport::MediaClient {
+                bot: media_bot,
+                metrics: system.metrics(),
+            },
             owner_id,
             bot_id: me.user.id.0,
             bot_username,
@@ -264,6 +280,7 @@ impl TelegramAdapter {
         budget: music_runtime::MusicTransportBudget,
     ) -> Result<music_runtime::NativeMusicDelivery, yoink_music::MusicError> {
         music_runtime::NativeMusicDelivery::new(self.bot.clone(), self.bot_id(), budget)
+            .map(|delivery| delivery.with_media_bot(self.media_bot.clone()))
     }
 
     pub fn stats_membership_provider(
@@ -345,6 +362,7 @@ impl TelegramAdapter {
     pub fn delivery(&self) -> Arc<dyn yoink_downloads::Delivery> {
         Arc::new(TelegramDelivery {
             bot: self.bot.clone(),
+            media_bot: self.media_bot.clone(),
             bot_id: i64::try_from(self.bot_id).unwrap_or_default(),
         })
     }
@@ -566,6 +584,7 @@ enum Command {
     Media(media_command::ParsedMedia),
     Job(Uuid),
     Cancel(Uuid),
+    Retry(Option<retry::Request>),
     Invalid,
     InvalidUrl,
     Uncache(Option<String>),
@@ -590,6 +609,7 @@ impl std::fmt::Debug for Command {
             Self::Proxy(_) => formatter.write_str("Proxy"),
             Self::Job(id) => formatter.debug_tuple("Job").field(id).finish(),
             Self::Cancel(id) => formatter.debug_tuple("Cancel").field(id).finish(),
+            Self::Retry(request) => formatter.debug_tuple("Retry").field(request).finish(),
             Self::Invalid => formatter.write_str("Invalid"),
             Self::InvalidUrl => formatter.write_str("InvalidUrl"),
             Self::Uncache(_) => formatter.write_str("Uncache([REDACTED])"),
@@ -632,6 +652,9 @@ fn parse_command(text: &str, own_username: &str) -> Option<Command> {
     let args = words.collect::<Vec<_>>();
     if name == "uncache" {
         return Some(Command::Uncache(uncache::parse(&args)));
+    }
+    if name == "retry" {
+        return Some(Command::Retry(retry::parse(&args)));
     }
     if name == "cookie" {
         if let Some(action) = cookie_url::parse(&args) {
@@ -990,13 +1013,18 @@ fn operation_status(status: OperationStatus) -> Key {
 }
 
 fn operation_response(
-    _id: Uuid,
+    id: Uuid,
     status: OperationStatus,
     attempt: u32,
     delivered_message_id: Option<i64>,
     language: Language,
 ) -> String {
-    let status_text = translate(language, operation_status(status), &[]);
+    let status_key = if status == OperationStatus::Delivering && crate::awaiting_ack(id) {
+        Key::StatusAwaitingConfirmation
+    } else {
+        operation_status(status)
+    };
+    let status_text = translate(language, status_key, &[]);
     let mut reply = translate(
         language,
         Key::Operation,
@@ -1522,7 +1550,11 @@ async fn handle_message_admitted(
         | Command::Status
         | Command::Invalid
         | Command::InvalidUrl => response(command, language, &system, downloads.is_some()),
-        Command::Download(_) | Command::Media(_) | Command::Job(_) | Command::Cancel(_)
+        Command::Download(_)
+        | Command::Media(_)
+        | Command::Job(_)
+        | Command::Cancel(_)
+        | Command::Retry(_)
             if downloads.is_none() =>
         {
             media_unavailable_response(language)
@@ -1639,6 +1671,19 @@ async fn handle_message_admitted(
             match service.cancel_in_chat(actor_id, id, target).await {
                 Ok(true) => translate(language, Key::CancellationRequested, &[]),
                 Ok(false) => unknown_operation(language),
+                Err(error) => download_error_response(error, language).to_owned(),
+            }
+        }
+        Command::Retry(request) => {
+            let Some(service) = downloads.as_ref() else {
+                return Ok(());
+            };
+            match retry::handle(service, actor_id, target, &message, request, language).await {
+                Ok(retry::Reply::Text(text)) => text,
+                Ok(retry::Reply::Admitted(admission)) => {
+                    admitted = Some(admission.operation_id);
+                    admitted_response(admission, language)
+                }
                 Err(error) => download_error_response(error, language).to_owned(),
             }
         }

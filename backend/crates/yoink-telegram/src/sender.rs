@@ -1,5 +1,7 @@
-use std::{collections::HashSet, future::Future, task::Poll, time::Duration};
+use std::{collections::HashSet, future::Future, sync::Arc, task::Poll, time::Duration};
 
+use reqwest::multipart::{Form, Part};
+use serde::de::DeserializeOwned;
 use teloxide::{
     ApiError, Bot, RequestError,
     payloads::{
@@ -7,7 +9,7 @@ use teloxide::{
         SendMessageSetters, SendPhotoSetters, SendVideoSetters,
     },
     prelude::{ChatId, Requester},
-    requests::{MultipartPayload, MultipartRequest, Payload},
+    requests::{HasPayload, Payload},
     types::{
         ChatAction, InputFile, InputMedia, InputMediaAudio, InputMediaDocument, InputMediaPhoto,
         InputMediaVideo, Message, MessageId, ParseMode, ReplyParameters, ThreadId,
@@ -20,6 +22,7 @@ use yoink_downloads::{
 };
 
 use crate::media_caption::MediaCaption;
+use crate::media_transport;
 use yoink_worker_protocol::{HttpSourceUrl, VideoPresentation, full_content_video_id};
 
 fn video_info(artifact: &DeliveryArtifact) -> Option<VideoPresentation> {
@@ -61,6 +64,7 @@ impl YoutubeVideo {
 #[derive(Clone)]
 pub(super) struct TelegramDelivery {
     pub(super) bot: Bot,
+    pub(super) media_bot: media_transport::MediaClient,
     pub(super) bot_id: i64,
 }
 
@@ -164,11 +168,112 @@ fn preflight_cached(
     Ok(kinds)
 }
 
-fn input_file(artifact: DeliveryArtifact) -> InputFile {
+#[derive(Default)]
+struct Attachments {
+    parts: Vec<Part>,
+}
+
+impl Attachments {
+    fn add(&mut self, part: Part) -> InputFile {
+        let name = format!("attachment_{}", self.parts.len());
+        self.parts.push(part);
+        // Use the typed teloxide payload with our own streamed multipart part.
+        InputFile::file_id(teloxide::types::FileId(format!("attach://{name}")))
+    }
+
+    fn file(&mut self, file: std::fs::File, filename: String, size: u64) -> InputFile {
+        self.add(
+            Part::stream_with_length(reqwest::Body::from(tokio::fs::File::from_std(file)), size)
+                .file_name(filename),
+        )
+    }
+
+    async fn send<P>(
+        self,
+        bot: &media_transport::MediaClient,
+        payload: &P,
+        operation_id: Option<uuid::Uuid>,
+    ) -> Result<P::Output, RequestError>
+    where
+        P: Payload + serde::Serialize,
+        P::Output: DeserializeOwned,
+    {
+        let mut form = Form::new();
+        let serde_json::Value::Object(fields) =
+            serde_json::to_value(payload).map_err(invalid_response)?
+        else {
+            unreachable!("Telegram media payloads are objects");
+        };
+        for (name, value) in fields {
+            if value.is_null() {
+                continue;
+            }
+            let text = match value {
+                serde_json::Value::String(text) => text,
+                value => value.to_string(),
+            };
+            form = form.text(name, text);
+        }
+        let streaming = !self.parts.is_empty();
+        for (index, part) in self.parts.into_iter().enumerate() {
+            form = form.part(format!("attachment_{index}"), part);
+        }
+        media_transport::send(
+            bot,
+            P::NAME,
+            form,
+            streaming,
+            operation_id,
+            1024 * 1024,
+            |status, value, complete| decode(status, value, !streaming || complete),
+        )
+        .await
+        .map_err(|failure| RequestError::Io(Arc::new(std::io::Error::other(failure.0))))?
+    }
+}
+
+fn invalid_response(source: serde_json::Error) -> RequestError {
+    RequestError::InvalidJson {
+        source: Arc::new(source),
+        raw: "".into(),
+    }
+}
+
+fn decode<T: DeserializeOwned>(
+    status: reqwest::StatusCode,
+    value: media_transport::Reply,
+    can_reuse_file: bool,
+) -> Result<T, RequestError> {
+    if value.success(status) {
+        return serde_json::from_value(value.result.unwrap_or_default()).map_err(invalid_response);
+    }
+    if value.rejection(status) {
+        if let Some(delay) = value
+            .retry_after(status)
+            .and_then(|delay| u32::try_from(delay.as_secs()).ok())
+        {
+            return Err(RequestError::RetryAfter(
+                teloxide::types::Seconds::from_seconds(delay),
+            ));
+        }
+        let error = serde_json::from_value::<ApiError>(value.description.into())
+            .map_err(invalid_response)?;
+        let error = RequestError::Api(error);
+        if can_reuse_file || (!preview_rejected(&error) && !youtube_cover_rejected(&error)) {
+            return Err(error);
+        }
+    }
+    Err(RequestError::Io(Arc::new(std::io::Error::other(
+        "invalid Telegram response",
+    ))))
+}
+
+fn input_file(artifact: DeliveryArtifact, attachments: &mut Attachments) -> InputFile {
     match artifact {
         DeliveryArtifact::Upload(artifact) => {
             let filename = artifact.filename.clone();
-            InputFile::read(tokio::fs::File::from_std(artifact.into_file())).file_name(filename)
+            let size = artifact.size_bytes;
+            attachments.file(artifact.into_file(), filename, size)
         }
         DeliveryArtifact::Cached(cached) => {
             InputFile::file_id(teloxide::types::FileId(cached.file_id().to_owned()))
@@ -176,12 +281,16 @@ fn input_file(artifact: DeliveryArtifact) -> InputFile {
     }
 }
 
-fn duplicate_input_file(artifact: &DeliveryArtifact) -> std::io::Result<InputFile> {
+fn duplicate_input_file(
+    artifact: &DeliveryArtifact,
+    attachments: &mut Attachments,
+) -> std::io::Result<InputFile> {
     match artifact {
-        DeliveryArtifact::Upload(upload) => Ok(InputFile::read(tokio::fs::File::from_std(
+        DeliveryArtifact::Upload(upload) => Ok(attachments.file(
             upload.file().try_clone()?,
-        ))
-        .file_name(upload.filename.clone())),
+            upload.filename.clone(),
+            upload.size_bytes,
+        )),
         DeliveryArtifact::Cached(cached) => Ok(InputFile::file_id(teloxide::types::FileId(
             cached.file_id().to_owned(),
         ))),
@@ -201,7 +310,11 @@ struct ClipImages {
     cover: InputFile,
 }
 
-fn clip_images(artifact: &DeliveryArtifact, spoiler: bool) -> Option<ClipImages> {
+fn clip_images(
+    artifact: &DeliveryArtifact,
+    spoiler: bool,
+    attachments: &mut Attachments,
+) -> Option<ClipImages> {
     if spoiler {
         // Do not supply a separate picture for media hidden by a spoiler.
         return None;
@@ -210,8 +323,10 @@ fn clip_images(artifact: &DeliveryArtifact, spoiler: bool) -> Option<ClipImages>
         DeliveryArtifact::Upload(upload) => {
             let jpeg = upload.clip_preview()?;
             Some(ClipImages {
-                thumbnail: Some(InputFile::memory(jpeg.to_vec()).file_name("thumbnail.jpg")),
-                cover: InputFile::memory(jpeg.to_vec()).file_name("cover.jpg"),
+                thumbnail: Some(
+                    attachments.add(Part::bytes(jpeg.to_vec()).file_name("thumbnail.jpg")),
+                ),
+                cover: attachments.add(Part::bytes(jpeg.to_vec()).file_name("cover.jpg")),
             })
         }
         DeliveryArtifact::Cached(cached) => Some(ClipImages {
@@ -234,14 +349,31 @@ fn preview_rejected(error: &RequestError) -> bool {
     )
 }
 
+fn youtube_cover_rejected(error: &RequestError) -> bool {
+    matches!(
+        error,
+        RequestError::Api(
+            ApiError::FailedToGetUrlContent | ApiError::WrongFileIdOrUrl | ApiError::WrongHttpUrl
+        )
+    )
+}
+
 fn input_media(
     kind: MediaKind,
     artifact: DeliveryArtifact,
     spoiler: bool,
     caption: Option<&MediaCaption>,
+    attachments: &mut Attachments,
 ) -> InputMedia {
     let info = video_info(&artifact);
-    input_media_with_file(kind, input_file(artifact), info, spoiler, caption, None)
+    input_media_with_file(
+        kind,
+        input_file(artifact, attachments),
+        info,
+        spoiler,
+        caption,
+        None,
+    )
 }
 
 fn input_media_with_file(
@@ -383,7 +515,7 @@ fn video_request(
 }
 
 async fn send_single(
-    bot: &Bot,
+    client: &media_transport::MediaClient,
     target: DeliveryTarget,
     (kind, artifact): (MediaKind, DeliveryArtifact),
     presentation: Option<&DeliveryPresentation>,
@@ -391,9 +523,11 @@ async fn send_single(
     spoiler: bool,
     caption: Option<&MediaCaption>,
 ) -> Result<Message, RequestError> {
+    let bot = &client.bot;
     let chat = ChatId(target.chat_id());
+    let operation_id = presentation.and_then(|p| p.operation_id);
     macro_rules! configure {
-        ($request:expr) => {{
+        ($attachments:ident, $request:expr) => {{
             let mut request = $request;
             if let Some(caption) = caption {
                 request = request
@@ -406,12 +540,16 @@ async fn send_single(
             if let Some(reply) = media_reply(target) {
                 request = request.reply_parameters(reply);
             }
-            request.await
+            $attachments
+                .send(client, request.payload_ref(), operation_id)
+                .await
         }};
     }
+    let mut attachments = Attachments::default();
     match kind {
         MediaKind::Photo => configure!(
-            bot.send_photo(chat, input_file(artifact))
+            attachments,
+            bot.send_photo(chat, input_file(artifact, &mut attachments))
                 .has_spoiler(spoiler)
                 .show_caption_above_media(caption.is_some_and(|caption| caption.above))
         ),
@@ -425,94 +563,64 @@ async fn send_single(
                     .show_caption_above_media(caption.is_some_and(|caption| caption.above));
                 video_request(request, info, youtube.as_ref().and_then(|v| v.start))
             };
-            if let Some(images) = clip_images(&artifact, spoiler) {
-                let Ok(first) = duplicate_input_file(&artifact) else {
-                    return configure!(video(input_file(artifact)));
+            if let Some(images) = clip_images(&artifact, spoiler, &mut attachments) {
+                let Ok(first) = duplicate_input_file(&artifact, &mut attachments) else {
+                    attachments = Attachments::default();
+                    return configure!(attachments, video(input_file(artifact, &mut attachments)));
                 };
                 let mut request = video(first).cover(images.cover);
                 if let Some(thumbnail) = images.thumbnail {
                     request = request.thumbnail(thumbnail);
                 }
-                let result = configure!(request);
+                let result = configure!(attachments, request);
                 if !result.as_ref().is_err_and(preview_rejected)
                     || rewind_upload(&artifact).is_err()
                 {
                     return result;
                 }
-                return configure!(video(input_file(artifact)));
+                let mut attachments = Attachments::default();
+                return configure!(attachments, video(input_file(artifact, &mut attachments)));
             }
             // A cover URL can fail for private or deleted videos. Retry only an
             // explicit rejection, never an ambiguous transport failure.
             let Some(source) = youtube.as_ref().filter(|_| !spoiler) else {
-                return configure!(video(input_file(artifact)));
+                return configure!(attachments, video(input_file(artifact, &mut attachments)));
             };
-            let Ok(first) = duplicate_input_file(&artifact) else {
-                return configure!(video(input_file(artifact)));
+            let Ok(first) = duplicate_input_file(&artifact, &mut attachments) else {
+                return configure!(attachments, video(input_file(artifact, &mut attachments)));
             };
-            let result = configure!(video(first).cover(InputFile::url(source.cover.clone())));
-            if !matches!(
-                result,
-                Err(RequestError::Api(
-                    ApiError::FailedToGetUrlContent
-                        | ApiError::WrongFileIdOrUrl
-                        | ApiError::WrongHttpUrl
-                ))
-            ) {
+            let result = configure!(
+                attachments,
+                video(first).cover(InputFile::url(source.cover.clone()))
+            );
+            if !result.as_ref().is_err_and(youtube_cover_rejected) {
                 return result;
             }
             if rewind_upload(&artifact).is_err() {
                 return result;
             }
-            configure!(video(input_file(artifact)))
+            let mut attachments = Attachments::default();
+            configure!(attachments, video(input_file(artifact, &mut attachments)))
         }
-        MediaKind::Audio => configure!(bot.send_audio(chat, input_file(artifact))),
-        MediaKind::Document => configure!(bot.send_document(chat, input_file(artifact))),
-    }
-}
-
-// teloxide-core 0.13 serializes album covers but does not collect their file
-// parts. Extend only the attachment traversal and keep its streaming transport.
-#[derive(serde::Serialize)]
-#[serde(transparent)]
-struct AlbumWithCovers(SendMediaGroup);
-
-impl Payload for AlbumWithCovers {
-    type Output = <SendMediaGroup as Payload>::Output;
-    const NAME: &'static str = <SendMediaGroup as Payload>::NAME;
-}
-
-impl MultipartPayload for AlbumWithCovers {
-    fn copy_files(&self, into: &mut dyn FnMut(InputFile)) {
-        self.0.copy_files(into);
-        for item in &self.0.media {
-            if let InputMedia::Video(video) = item
-                && let Some(cover) = &video.cover
-            {
-                into(cover.clone());
-            }
-        }
-    }
-
-    fn move_files(&mut self, into: &mut dyn FnMut(InputFile)) {
-        self.0.move_files(into);
-        for item in &mut self.0.media {
-            if let InputMedia::Video(video) = item
-                && let Some(cover) = video.cover.take()
-            {
-                into(cover);
-            }
-        }
+        MediaKind::Audio => configure!(
+            attachments,
+            bot.send_audio(chat, input_file(artifact, &mut attachments))
+        ),
+        MediaKind::Document => configure!(
+            attachments,
+            bot.send_document(chat, input_file(artifact, &mut attachments))
+        ),
     }
 }
 
 async fn send_group(
-    bot: &Bot,
+    bot: &media_transport::MediaClient,
     target: DeliveryTarget,
-    kinds: &[MediaKind],
-    artifacts: Vec<DeliveryArtifact>,
+    (kinds, artifacts): (&[MediaKind], Vec<DeliveryArtifact>),
     thread: Option<ThreadId>,
     spoiler: bool,
     caption: Option<&MediaCaption>,
+    operation_id: Option<uuid::Uuid>,
 ) -> Result<Vec<Message>, RequestError> {
     let group = |media: Vec<InputMedia>| {
         let mut request = SendMediaGroup::new(ChatId(target.chat_id()), media);
@@ -520,12 +628,13 @@ async fn send_group(
         request.reply_parameters = media_reply(target);
         request
     };
+    let mut attachments = Attachments::default();
     let previews: Vec<_> = kinds
         .iter()
         .zip(&artifacts)
         .map(|(&kind, artifact)| {
             if kind == MediaKind::Video {
-                clip_images(artifact, spoiler)
+                clip_images(artifact, spoiler, &mut attachments)
             } else {
                 None
             }
@@ -541,7 +650,7 @@ async fn send_group(
             .map(|(index, ((kind, artifact), images))| {
                 Ok(input_media_with_file(
                     kind,
-                    duplicate_input_file(artifact)?,
+                    duplicate_input_file(artifact, &mut attachments)?,
                     video_info(artifact),
                     spoiler,
                     if index == 0 { caption } else { None },
@@ -550,8 +659,7 @@ async fn send_group(
             })
             .collect::<std::io::Result<Vec<_>>>();
         if let Ok(media) = media {
-            let request = MultipartRequest::new(bot.clone(), AlbumWithCovers(group(media)));
-            let result = request.await;
+            let result = attachments.send(bot, &group(media), operation_id).await;
             if !result.as_ref().is_err_and(preview_rejected)
                 || artifacts.iter().try_for_each(rewind_upload).is_err()
             {
@@ -559,6 +667,7 @@ async fn send_group(
             }
         }
     }
+    let mut attachments = Attachments::default();
     let media = kinds
         .iter()
         .copied()
@@ -570,10 +679,11 @@ async fn send_group(
                 artifact,
                 spoiler,
                 if index == 0 { caption } else { None },
+                &mut attachments,
             )
         })
         .collect();
-    MultipartRequest::new(bot.clone(), group(media)).await
+    attachments.send(bot, &group(media), operation_id).await
 }
 
 fn media_reply(target: DeliveryTarget) -> Option<ReplyParameters> {
@@ -716,6 +826,7 @@ impl TelegramDelivery {
         activity_cancel: CancellationToken,
     ) -> DeliveryFuture<'_> {
         let bot = self.bot.clone();
+        let media_bot = self.media_bot.clone();
         Box::pin(async move {
             // Validate the complete unit before moving any file handle or making an API call.
             if artifacts.is_empty() || artifacts.len() > 10 {
@@ -806,7 +917,7 @@ impl TelegramDelivery {
             let upload = async {
                 if artifacts.len() == 1 {
                     let message = send_single(
-                        &bot,
+                        &media_bot,
                         target,
                         (
                             kinds[0],
@@ -827,13 +938,13 @@ impl TelegramDelivery {
                     Ok(receipts)
                 } else {
                     let messages = send_group(
-                        &bot,
+                        &media_bot,
                         target,
-                        &kinds,
-                        artifacts,
+                        (&kinds, artifacts),
                         thread,
                         spoiler,
                         caption.as_ref(),
+                        presentation.as_ref().and_then(|p| p.operation_id),
                     )
                     .await
                     .map_err(|error| classify_delivery_error_for_origin(&error, is_cached))?;
@@ -930,6 +1041,7 @@ mod clip_preview_tests;
 mod tests {
     fn youtube() -> DeliveryPresentation {
         DeliveryPresentation {
+            operation_id: None,
             actor_id: 123,
             actor_label: None,
             source_url: "https://youtu.be/abcdefghijk?t=1m30s&si=private"
@@ -1044,19 +1156,23 @@ mod tests {
                     reqwest::Client::builder().no_proxy().build().unwrap(),
                 )
                 .set_api_url(url::Url::parse(&format!("http://{address}/")).unwrap());
+                let bot = media_transport::MediaClient::from(bot);
                 let target = DeliveryTarget::new(123, chat, topic, Some(10)).unwrap();
                 let thread = thread_id(target).unwrap();
                 let result = if grouped {
                     send_group(
                         &bot,
                         target,
-                        &[MediaKind::Photo; 2],
-                        vec![
-                            cached(CachedMediaKind::Photo, "one", 1),
-                            cached(CachedMediaKind::Photo, "two", 1),
-                        ],
+                        (
+                            &[MediaKind::Photo; 2],
+                            vec![
+                                cached(CachedMediaKind::Photo, "one", 1),
+                                cached(CachedMediaKind::Photo, "two", 1),
+                            ],
+                        ),
                         thread,
                         false,
+                        None,
                         None,
                     )
                     .await
@@ -1134,6 +1250,7 @@ mod tests {
                 DeliveryArtifact::Cached(cached),
                 true,
                 None,
+                &mut Attachments::default(),
             ))
             .unwrap();
             if matches!(kind, MediaKind::Photo | MediaKind::Video) {
@@ -1153,7 +1270,7 @@ mod tests {
     fn cached_files_select_file_id_input_and_keep_the_id_out_of_debug() {
         let artifact = cached(CachedMediaKind::Video, "cached-test-id", 321);
         assert!(!format!("{artifact:?}").contains("cached-test-id"));
-        let input = input_file(artifact);
+        let input = input_file(artifact, &mut Attachments::default());
         let serialized = serde_json::to_string(&input).unwrap();
         assert!(serialized.contains("cached-test-id"));
     }
@@ -1465,7 +1582,11 @@ mod direct_links_wire_tests {
             reqwest::Client::builder().no_proxy().build().unwrap(),
         )
         .set_api_url(url::Url::parse(&format!("http://{address}/")).unwrap());
-        let delivery = TelegramDelivery { bot, bot_id: 123 };
+        let delivery = TelegramDelivery {
+            media_bot: bot.clone().into(),
+            bot,
+            bot_id: 123,
+        };
         let receipts = delivery
             .deliver(
                 DeliveryTarget::new(123, 43, None, None).unwrap(),

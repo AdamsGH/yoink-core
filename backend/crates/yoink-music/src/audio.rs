@@ -44,8 +44,9 @@ pub struct AudioDownloadLog {
     pub size_bytes: Option<u64>,
 }
 pub trait MusicAudioDelivery: Send + Sync {
-    /// Exactly one send_audio call. Timeout/disconnect/lost receipt is unknown,
-    /// never definite rejection. Adapters must not detach or retry the request.
+    /// One send intent. Timeout, disconnect, or loss of the receipt is unknown.
+    /// Adapters must not detach or retry an ambiguous request. An explicit
+    /// rate-limit rejection permits a retry within the original time limit.
     fn send(
         &self,
         target: AudioTarget,
@@ -206,7 +207,29 @@ impl MusicService {
             return Err(error);
         }
         // Once armed, cancellation cannot authorize another external attempt.
-        let sent = tokio::select! {_=cancel.cancelled()=>Err(MusicError::DeliveryUnknown),r=timeout(self.settings.delivery_timeout,delivery.send(target,track.metadata.title.clone(),track.metadata.artist.clone(),caption,artifact))=>r.unwrap_or(Err(MusicError::DeliveryUnknown))};
+        let started = tokio::time::Instant::now();
+        let send = delivery.send(
+            target,
+            track.metadata.title.clone(),
+            track.metadata.artist.clone(),
+            caption,
+            artifact,
+        );
+        let (sent, outcome) = tokio::select! {
+            _ = cancel.cancelled() => (Err(MusicError::DeliveryUnknown), "cancelled"),
+            result = timeout(self.settings.delivery_timeout, send) => match result {
+                Err(_) => (Err(MusicError::DeliveryUnknown), "overall_timeout"),
+                Ok(Ok(receipt)) if receipt.message_id > 0 => (Ok(receipt), "confirmed"),
+                Ok(Err(MusicError::DeliveryRejected)) => (Err(MusicError::DeliveryRejected), "rejected"),
+                Ok(_) => (Err(MusicError::DeliveryUnknown), "unknown"),
+            },
+        };
+        tracing::info!(
+            outcome,
+            delivery_ms = started.elapsed().as_millis() as u64,
+            cached = status == "cached",
+            "Telegram music audio delivery finished"
+        );
         match sent {
             Ok(receipt) if receipt.message_id > 0 => {
                 // A positive receipt remains authoritative even if DB/cache is down.

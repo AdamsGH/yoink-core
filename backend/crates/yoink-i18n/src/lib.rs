@@ -87,6 +87,7 @@ define_keys! {
     MenuImage => "telegram.menu_image";
     MenuJob => "telegram.menu_job";
     MenuCancel => "telegram.menu_cancel";
+    MenuManualRetry => "telegram.menu_manual_retry";
     MenuPlaylist => "telegram.menu_playlist";
     MenuList => "telegram.menu_list";
     MenuCut => "telegram.menu_cut";
@@ -237,12 +238,15 @@ define_keys! {
     DownloadBlocked => "telegram.download_blocked";
     ProgressQueued => "telegram.progress_queued";
     ProgressRetry => "telegram.progress_retry";
+    ProgressDeliveryQueued => "telegram.progress_delivery_queued";
     ProgressUploading => "telegram.progress_uploading";
+    ProgressAwaitingConfirmation => "telegram.progress_awaiting_confirmation";
     ProgressComplete => "telegram.progress_complete";
     ProgressCancelled => "telegram.progress_cancelled";
     StatusQueued => "telegram.status_queued";
     StatusRunning => "telegram.status_running";
     StatusDelivering => "telegram.status_delivering";
+    StatusAwaitingConfirmation => "telegram.status_awaiting_confirmation";
     StatusDeliveryUnknown => "telegram.status_delivery_unknown";
     StatusDeliveryPartial => "telegram.status_delivery_partial";
     StatusSucceeded => "telegram.status_succeeded";
@@ -250,6 +254,11 @@ define_keys! {
     StatusCancelled => "telegram.status_cancelled";
     Operation => "telegram.operation", ["status", "attempt"];
     DeliveryUnconfirmed => "telegram.delivery_unconfirmed";
+    ManualRetryHint => "telegram.manual_retry_hint";
+    ManualRetryUsage => "telegram.manual_retry_usage";
+    ManualRetryUnavailable => "telegram.manual_retry_unavailable";
+    ManualRetryWarning => "telegram.manual_retry_warning", ["command"];
+    ManualRetryReplyWarning => "telegram.manual_retry_reply_warning", ["command"];
     ProgressFetching => "telegram.progress_fetching";
     ProgressProcessing => "telegram.progress_processing";
     ProgressWriting => "telegram.progress_writing";

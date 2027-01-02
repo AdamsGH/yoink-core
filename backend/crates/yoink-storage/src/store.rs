@@ -386,6 +386,12 @@ impl Store {
             .map_err(|_| StoreError::Database)?
             .try_get("id")
             .map_err(|_| StoreError::Database)?;
+        if let Some(original) = idempotency_key.strip_prefix(crate::RETRY_PREFIX)
+            && let Some(cache_key) = cache_key.as_ref()
+        {
+            let original = Uuid::parse_str(original).map_err(|_| StoreError::InvalidInput)?;
+            crate::manual::reuse_delivery(&tx, id, original, request, cache_key.as_str()).await?;
+        }
         // The source reference survives a lost admission-message acknowledgement.
         query(include_str!("../sql/register_input_cleanup.sql"))
             .bind(id)
@@ -422,7 +428,7 @@ impl Store {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<Claim>, StoreError> {
-        self.claim_filtered(worker_id, lease, None, ClaimPolicy::default())
+        self.claim_filtered(worker_id, lease, None, ClaimPolicy::default(), false)
             .await
     }
 
@@ -449,8 +455,48 @@ impl Store {
         if bot_id <= 0 {
             return Err(StoreError::InvalidInput);
         }
-        self.claim_filtered(worker_id, lease, Some(bot_id), policy)
+        self.claim_filtered(worker_id, lease, Some(bot_id), policy, false)
             .await
+    }
+
+    pub async fn claim_delivery(
+        &self,
+        worker_id: &str,
+        lease: Duration,
+        bot_id: i64,
+        policy: ClaimPolicy,
+    ) -> Result<Option<Claim>, StoreError> {
+        if bot_id <= 0 {
+            return Err(StoreError::InvalidInput);
+        }
+        self.claim_filtered(worker_id, lease, Some(bot_id), policy, true)
+            .await
+    }
+
+    pub async fn return_to_download(&self, claim: &Claim) -> Result<(), StoreError> {
+        validate_claim(claim)?;
+        fenced_query(include_str!("../sql/return_to_download.sql"), claim)
+            .bind(claim.delivery_key.ok_or(StoreError::InvalidInput)?)
+            .execute(&self.database)
+            .await
+            .map_err(|_| StoreError::Database)?;
+        Ok(())
+    }
+
+    pub async fn enqueue_delivery(&self, claim: &Claim, key: Uuid) -> Result<bool, StoreError> {
+        validate_claim(claim)?;
+        let row = fenced_query(include_str!("../sql/enqueue_delivery.sql"), claim)
+            .bind(key)
+            .fetch_optional(&self.database)
+            .await
+            .map_err(|_| StoreError::Database)?;
+        match row {
+            Some(row) => Ok(row
+                .try_get::<String, _>("status")
+                .map_err(|_| StoreError::Database)?
+                == "queued"),
+            None => Ok(false),
+        }
     }
 
     async fn claim_filtered(
@@ -459,6 +505,7 @@ impl Store {
         lease: Duration,
         bot_id: Option<i64>,
         policy: ClaimPolicy,
+        delivery: bool,
     ) -> Result<Option<Claim>, StoreError> {
         policy.validate()?;
         validate_worker(worker_id)?;
@@ -499,6 +546,7 @@ impl Store {
                 query(include_str!("../sql/claim_for_bot_select.sql"))
                     .bind(bot_id.to_string())
                     .bind(policy.max_active_actor as i64)
+                    .bind(delivery)
                     .fetch_optional(&*tx)
                     .await
             }
@@ -541,6 +589,9 @@ impl Store {
         let request: serde_json::Value =
             row.try_get("request").map_err(|_| StoreError::Database)?;
         let claim = Claim {
+            delivery_key: row
+                .try_get("delivery_key")
+                .map_err(|_| StoreError::Database)?,
             operation_id: row.try_get("id").map_err(|_| StoreError::Database)?,
             attempt: row
                 .try_get::<i32, _>("attempt")
@@ -697,16 +748,38 @@ impl Store {
         actor_id: u64,
         operation_id: Uuid,
     ) -> Result<bool, StoreError> {
+        self.cancel_with_delivery(actor_id, operation_id)
+            .await
+            .map(|(accepted, _)| accepted)
+    }
+
+    /// Only a terminal cancellation releases its staged batch. In-flight workers
+    /// retain ownership until they record the outcome of the current attempt.
+    pub async fn cancel_with_delivery(
+        &self,
+        actor_id: u64,
+        operation_id: Uuid,
+    ) -> Result<(bool, Option<Uuid>), StoreError> {
         if actor_id == 0 || actor_id > i64::MAX as u64 {
             return Err(StoreError::InvalidInput);
         }
         let row = query(include_str!("../sql/cancel.sql"))
             .bind(actor_id as i64)
             .bind(operation_id)
-            .execute(&self.database)
+            .fetch_optional(&self.database)
             .await
             .map_err(|_| StoreError::Database)?;
-        Ok(row.rows_affected() > 0)
+        let Some(row) = row else {
+            return Ok((false, None));
+        };
+        let status: String = row.try_get("status").map_err(|_| StoreError::Database)?;
+        let key: Option<Uuid> = row
+            .try_get("delivery_key")
+            .map_err(|_| StoreError::Database)?;
+        Ok((
+            true,
+            key.filter(|key| status == "cancelled" && !key.is_nil()),
+        ))
     }
 
     pub async fn acknowledge_cancel(&self, claim: &Claim) -> Result<(), StoreError> {
@@ -754,6 +827,9 @@ impl Store {
             };
             let request = codec::decode(row.try_get("request").map_err(|_| StoreError::Database)?)?;
             Ok(OperationRecord {
+                delivery_ready: row
+                    .try_get("delivery_ready")
+                    .map_err(|_| StoreError::Database)?,
                 target: request.target().copied(),
                 operation_id: row.try_get("id").map_err(|_| StoreError::Database)?,
                 actor_id: row

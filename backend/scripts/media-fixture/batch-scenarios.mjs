@@ -69,6 +69,21 @@ export async function runBatchScenarios(context) {
     botApi.setSendMode('success');
     await h.replay(unknownCommand, unknown);
 
+    const notice = Number(await fixtureSql(`SELECT message_id FROM runtime_progress_notices WHERE operation_id='${unknown.operationId}'`));
+    const retryStart = botApi.calls.length;
+    const sends = botApi.sendCalls;
+    const requests = sourceFixture.mediaRequests;
+    botApi.enqueue(42, 42, '/retry', 13901, 'en', { replyToMessage: notice });
+    await waitFor(() => botApi.calls.slice(retryStart).some(call =>
+      call.method === 'sendmessage' && call.data.text.includes('duplicate files') && call.data.text.includes('/retry confirm')), 'explicit duplicate warning');
+    assert.equal(botApi.sendCalls, sends);
+    botApi.enqueue(42, 42, '/retry confirm', 13902, 'en', { replyToMessage: notice });
+    const retryId = await waitFor(() => fixtureSql(`SELECT id FROM runtime_operations WHERE idempotency_key='telegram:manual-retry:${unknown.operationId}'`), 'authorized manual retry');
+    await h.succeeded(retryId);
+    assert.equal(botApi.sendCalls, sends + 1);
+    assert.equal(sourceFixture.mediaRequests, requests, 'manual retry must use retained album files');
+    assert.equal(await journal(unknown.operationId), '0|2|unknown|0');
+
     botApi.setExpectedAlbum(album(Array.from({ length: 10 }, (_, i) => i + 1)));
     botApi.setSendPlan(['success', 'api-error']);
     const partialCommand = `/playlist 1-11 ${origin}/playlist.html?count=11&case=partial`;

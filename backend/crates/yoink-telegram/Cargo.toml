@@ -15,6 +15,7 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures = "0.3"
+http-body = "1"
 reqwest = { workspace = true, features = ["json", "multipart", "stream"] }
 yoink-music = { path = "../yoink-music" }
 yoink-stats = { path = "../yoink-stats" }

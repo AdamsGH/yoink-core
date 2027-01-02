@@ -148,7 +148,7 @@ impl MusicConfig {
             lookup_timeout: seconds(read, "MUSIC_LOOKUP_TIMEOUT_SECS", 30, 120)?,
             resolve_timeout: seconds(read, "MUSIC_RESOLVE_TIMEOUT_SECS", 120, 3600)?,
             audio_timeout: seconds(read, "MUSIC_AUDIO_TIMEOUT_SECS", 120, 3600)?,
-            delivery_timeout: seconds(read, "MUSIC_DELIVERY_TIMEOUT_SECS", 30, 60)?,
+            delivery_timeout: seconds(read, "MUSIC_DELIVERY_TIMEOUT_SECS", 600, 600)?,
             persistence_timeout: seconds(read, "MUSIC_PERSISTENCE_TIMEOUT_SECS", 10, 120)?,
             cache_ttl: seconds(read, "MUSIC_CACHE_TTL_SECS", 3600, 86400)?,
             cache_entries: number(read, "MUSIC_CACHE_ENTRIES", 1000, 1, 10000)? as usize,

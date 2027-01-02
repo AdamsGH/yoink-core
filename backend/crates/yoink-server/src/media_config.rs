@@ -45,7 +45,7 @@ impl MediaConfig {
         let heartbeat_interval =
             Duration::from_secs(number(read, "DOWNLOAD_HEARTBEAT_SECS", 5, 1, 100)?);
         let delivery_timeout =
-            Duration::from_secs(number(read, "DELIVERY_TIMEOUT_SECS", 30, 1, 300)?);
+            Duration::from_secs(number(read, "DELIVERY_TIMEOUT_SECS", 600, 1, 600)?);
         let cache_ttl = Duration::from_secs(number(
             read,
             "DOWNLOAD_CACHE_TTL_SECS",
@@ -53,16 +53,10 @@ impl MediaConfig {
             0,
             31_536_000,
         )?);
-        if lease < heartbeat_interval * 3 || delivery_timeout > lease {
+        if lease < heartbeat_interval * 3 {
             return Err(invalid(
                 "DOWNLOAD_LEASE_SECS",
-                "must cover three heartbeats and the delivery timeout",
-            ));
-        }
-        if shutdown <= delivery_timeout + heartbeat_interval {
-            return Err(invalid(
-                "SHUTDOWN_TIMEOUT_SECS",
-                "must exceed delivery timeout plus heartbeat interval",
+                "must cover three heartbeats",
             ));
         }
         let max_artifact_bytes = number(
@@ -555,6 +549,7 @@ mod tests {
             vec![("DOWNLOAD_WORKSPACE", "/")],
             vec![("DOWNLOAD_WORKSPACE", "relative")],
             vec![("DOWNLOAD_LEASE_SECS", "10")],
+            vec![("DELIVERY_TIMEOUT_SECS", "601")],
             vec![("DOWNLOAD_HEARTBEAT_SECS", "21")],
             vec![("WORKER_PROCESSING_TIMEOUT_SECS", "121")],
             vec![("WORKER_PROCESSING_TIMEOUT_SECS", "0")],

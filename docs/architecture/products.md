@@ -12,6 +12,8 @@ Music preserves the active legacy defaults: `MUSIC_REQUEST_TIMEOUT_SECS=10`, `MU
 
 `MUSIC_PROXY_URL` and comma-separated `MUSIC_PROXY_PLATFORMS` route only the named providers through that proxy. Provider keys are spotify, deezer, yandex, ytmusic, soundcloud, apple_music, bandcamp, qobuz, tidal and youtube. The worker still requires explicit origin confinement via `MUSIC_WORKER_ALLOWED_PROXY_ORIGINS` or `MUSIC_WORKER_ALLOWED_PRIVATE_ORIGINS`, bounded JSON origin arrays. There is no configurable worker executable or command line.
 
+Music audio uses the same [Telegram upload monitoring](persistence.md#delivery-state-and-uncertainty) as downloads. Music keeps its own persistent send records. It can retry once after an explicit rate limit if it can safely replay the body within the deadline. It does not replay an uncertain send.
+
 Other Music controls and defaults:
 
 | Control | Default | Range |
@@ -19,7 +21,7 @@ Other Music controls and defaults:
 | MUSIC_LOOKUP_TIMEOUT_SECS | 30 | 1..120 |
 | MUSIC_RESOLVE_TIMEOUT_SECS | 120 | 1..3600 |
 | MUSIC_AUDIO_TIMEOUT_SECS | 120 | 1..3600 |
-| MUSIC_DELIVERY_TIMEOUT_SECS | 30 | 1..60 |
+| MUSIC_DELIVERY_TIMEOUT_SECS | 600 | 1..600 |
 | MUSIC_PERSISTENCE_TIMEOUT_SECS | 10 | 1..120 |
 | MUSIC_CACHE_ENTRIES | 1000 | 1..10000 |
 | MUSIC_WORKER_CONCURRENCY | 2 | 1..32 |

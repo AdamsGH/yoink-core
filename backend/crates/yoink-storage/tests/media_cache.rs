@@ -133,6 +133,7 @@ async fn cache_publication_partition_expiry_and_invalid_recovery_contract() {
         !store
             .publish_media_cache(
                 &yoink_storage::Claim {
+                    delivery_key: None,
                     operation_id: Uuid::nil(),
                     attempt: 1,
                     lease_token: Uuid::nil(),

@@ -16,6 +16,11 @@ pub enum Counter {
     DownloadBytes,
     RateLimited,
     CacheHits,
+    DeliveryTimeout,
+    DeliveryUnknown,
+    DeliveryRejected,
+    DeliveryInvalidFile,
+    DeliveryRateLimited,
 }
 impl Counter {
     fn name(self) -> &'static str {
@@ -28,6 +33,11 @@ impl Counter {
             Self::DownloadBytes => "download_bytes_total",
             Self::RateLimited => "rate_limited",
             Self::CacheHits => "cache_hits",
+            Self::DeliveryTimeout => "delivery_timeout_total",
+            Self::DeliveryUnknown => "delivery_unknown_total",
+            Self::DeliveryRejected => "delivery_rejected_total",
+            Self::DeliveryInvalidFile => "delivery_invalid_file_total",
+            Self::DeliveryRateLimited => "delivery_rate_limited_total",
         }
     }
 }
@@ -38,6 +48,8 @@ pub enum Histogram {
     MediaFetch,
     MediaProcessing,
     TelegramDelivery,
+    TelegramUpload,
+    TelegramAck,
 }
 impl Histogram {
     fn name(self) -> &'static str {
@@ -47,6 +59,8 @@ impl Histogram {
             Self::MediaFetch => "media_fetch_seconds",
             Self::MediaProcessing => "media_processing_seconds",
             Self::TelegramDelivery => "telegram_delivery_seconds",
+            Self::TelegramUpload => "telegram_upload_seconds",
+            Self::TelegramAck => "telegram_ack_seconds",
         }
     }
 }

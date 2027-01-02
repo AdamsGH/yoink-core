@@ -57,7 +57,9 @@ Standalone worker settings use `YOINK_WORKER_*`. Native server configuration use
 
 Match `media worker completed` and `telegram media delivery finished` by operation ID and attempt. The worker reports `fetch_ms` for source preparation and transfer, `processing_ms` for local work, and the clip method. HLS clips can alternate between downloading and encoding. The worker subtracts rendering time from the fetch phase. Delivery logs report `delivery_ms` for each Telegram request unit, including cached sends. Cache hits have no worker phase.
 
-For successful fresh downloads, `/metrics` reports `media_fetch_seconds`, `media_processing_seconds`, and `telegram_delivery_seconds`. The latter sums delivery units per operation. The existing `download_duration_seconds` also includes worker startup and server-side checks. Older workers can omit the phase measurements.
+For successful fresh downloads, `/metrics` reports `media_fetch_seconds`, `media_processing_seconds`, and `telegram_delivery_seconds`. The latter sums delivery units per operation. `download_duration_seconds` covers admission through confirmed completion, including queue time. Older workers can omit the phase measurements.
+
+Each media request records `telegram_upload_seconds` from the first body poll and `telegram_ack_seconds` after the client reads the whole body. These measurements include interrupted attempts that reached the corresponding phase. Download counters distinguish `delivery_rate_limited_total`, `delivery_rejected_total`, `delivery_invalid_file_total`, `delivery_timeout_total` (overall deadline) and `delivery_unknown_total` (other ambiguous outcomes).
 
 ## Errors
 
