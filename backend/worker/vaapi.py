@@ -102,6 +102,9 @@ def try_vaapi(command: list[str], timeout: int, output_limit: int,
         # Keep decoded frames on the GPU only when no CPU filter is needed.
         if stream.get("codec_name") == "h264" and not stream.get("side_data_list") and not scale:
             args[:0] = ["-hwaccel", "vaapi", "-hwaccel_device", "clip", "-hwaccel_output_format", "vaapi"]
+            # Direct decoder surfaces can corrupt the first GOP on AMD/Mesa.
+            # Give the encoder separate NV12 surfaces without leaving the GPU.
+            args.extend(("-vf", "scale_vaapi=format=nv12"))
         else:
             filters = "format=nv12,hwupload"
             args.extend(("-vf", f"{scale},{filters}" if scale else filters))

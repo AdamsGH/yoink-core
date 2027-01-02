@@ -102,7 +102,9 @@ class VaapiTests(unittest.TestCase):
             if cmd[0] == "/trusted/ffprobe":
                 return probe(codec_name="h264")
             self.assertLess(cmd.index("-hwaccel"), cmd.index("-i"))
-            self.assertNotIn("-vf", cmd)
+            self.assertEqual(cmd[cmd.index("-hwaccel_output_format") + 1], "vaapi")
+            self.assertEqual(cmd[cmd.index("-vf") + 1], "scale_vaapi=format=nv12")
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], "h264_vaapi")
             self.assertEqual(cmd[cmd.index("-b:v") + 1], "1125k")
             Path(cmd[-1]).write_bytes(b"video")
             return b""

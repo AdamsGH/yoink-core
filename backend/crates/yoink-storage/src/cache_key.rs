@@ -30,6 +30,17 @@ pub fn media_cache_key(request: &DownloadRequest) -> Result<MediaCacheKey, Store
         .ok_or(StoreError::InvalidStoredData)?;
     object.remove("preference_overrides");
     object.remove("force_nsfw");
+    // Earlier VA-API clips could contain corrupt frames even after a successful encode.
+    if request.media_mode() == yoink_domain::MediaMode::Video
+        && request.params().container() == yoink_domain::Container::Mp4
+        && matches!(
+            request.params().video_codec(),
+            yoink_domain::VideoCodec::H264 | yoink_domain::VideoCodec::Any
+        )
+        && (request.clip_range().is_some() || !request.params().clips().is_empty())
+    {
+        object.insert("avc_clip_revision".into(), serde_json::json!(2));
+    }
     // Reusing a Telegram file_id cannot retrofit streaming on older uploads.
     if request.media_mode() == yoink_domain::MediaMode::Video
         && request.params().container() == yoink_domain::Container::Mp4
