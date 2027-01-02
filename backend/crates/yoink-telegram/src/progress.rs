@@ -67,7 +67,9 @@ pub(super) fn render(record: &OperationRecord, language: Language) -> String {
             &[("percent", &percent.to_string())],
         ));
     }
-    if let Some(total) = record.planned_artifact_count {
+    if record.status != OperationStatus::DeliveryUnknown
+        && let Some(total) = record.planned_artifact_count
+    {
         text.push_str(&translate(
             language,
             Key::ProgressDelivered,
@@ -395,6 +397,21 @@ mod tests {
             render(&record(OperationStatus::DeliveryUnknown), Language::Russian)
                 .contains("Проверьте чат")
         );
+    }
+
+    #[test]
+    fn unconfirmed_upload_does_not_report_a_delivery_count() {
+        let mut unknown = record(OperationStatus::DeliveryUnknown);
+        for (confirmed, total) in [(0, 1), (10, 11)] {
+            unknown.delivered_artifact_count = confirmed;
+            unknown.planned_artifact_count = Some(total);
+            for language in [Language::English, Language::Russian] {
+                assert_eq!(
+                    render(&unknown, language),
+                    translate(language, Key::DeliveryUnconfirmed, &[]).trim()
+                );
+            }
+        }
     }
 
     #[test]
