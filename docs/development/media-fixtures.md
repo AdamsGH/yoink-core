@@ -4,7 +4,9 @@ This page describes the implemented Rust media architecture and its isolated ver
 
 ## Runtime and guarantees
 
-With downloads enabled, the configured Telegram bot accepts `/download <http(s) URL>`, `/video URL`, `/audio [range] URL`, `/image URL`, `/playlist [range] URL`, inline `/cut URL START END`, standalone `/subs URL`, `/job <UUID>`, and `/cancel <UUID>`. See the [downloader compatibility matrix](../features/downloads/compatibility.md) for exact scope, range/clip semantics and remaining workflows. Supported caller-owned private media controls, including nine non-secret settings fields and quality/cut dialogs, are available to authorized ordinary users. Personal cookie and proxy-use controls have caller-private authorization.
+The [command reference](../features/downloads/compatibility.md#command-contract) lists supported Telegram requests. Authorized users can change personal settings and select clip ranges and quality in private chats. Personal cookies and proxy settings remain private.
+
+The download service tests check that stalled uploads leave download workers available. The album fixture checks [manual retry](../features/downloads/compatibility.md#progress-message-lifecycle) after a lost response. It verifies that Yoink sends the saved files without downloading them again.
 
 Shared credentials and system controls retain separate administrative checks. A separate group opt-in enables known, authorized users in registered groups/topics without changing their global role. The media use case requires current authorization for the original destination at admission, execution, delivery and progress. See [access control](../architecture/access-control.md) for exact limits.
 

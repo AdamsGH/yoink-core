@@ -32,6 +32,8 @@ Only the private Unix socket reaches consumers. Helper HTTP ports are not publis
 
 The supervisor treats a component exit as a container failure. It drains the gateway before stopping providers and kills remaining process groups at the shutdown deadline.
 
+For youtubei transfers, incoming media bytes reset the `JOB_DEADLINE_MS` timer. At expiry, the service checks whether the FFmpeg output or HTTP response grew. If so, it grants another interval. Otherwise it cancels the job. See [worker limits](../development/workers.md#limits) for the separate downloader timers.
+
 Upstream stderr is suppressed because it can contain credentials. Supervisor diagnostics report component state without request data.
 
 ## Admission and recovery

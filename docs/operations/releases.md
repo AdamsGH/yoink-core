@@ -22,13 +22,13 @@ If status reports `phase=bootstrapping`, repeat `release-build` to recover initi
 
 ## Deploy and accept
 
+If the candidate needs a schema upgrade, follow the [offline upgrade procedure](deployment.md#upgrade-the-backend) before deployment. Automatic image rollback cannot undo a migration.
+
 ```sh
 just --justfile backend/justfile release-deploy
 ```
 
-Deployment changes only `yoink_rust_image` in `.env`, recreates only the backend, and checks readiness. Failed startup restores the immediately preceding runtime.
-
-Deployment does not migrate the database. If the candidate needs a schema upgrade, follow the offline migration and recovery procedure before deployment.
+Deployment changes only `yoink_rust_image` in `.env`, recreates only the backend, and checks readiness. If startup fails, the release manager tries to restart the preceding image.
 
 Check real behavior before confirmation. Readiness and Docker health are not human acceptance.
 

@@ -27,6 +27,8 @@ test('default and rollback Compose select exclusive runtimes and confined native
     const budgets = native.yoink.environment;
     const delivery = Number(budgets.YOINK_RUST_DELIVERY_TIMEOUT_SECS);
     assert.equal(delivery, 600);
+    const example = readFileSync('.env.example', 'utf8');
+    assert.equal(example.match(/^YOINK_RUST_DELIVERY_TIMEOUT_SECS=(\d+)$/m)?.[1], String(delivery));
     assert(Number(budgets.YOINK_RUST_TELEGRAM_REQUEST_TIMEOUT_SECS) < delivery);
     assert(Number(budgets.YOINK_RUST_DOWNLOAD_LEASE_SECS) < delivery);
     assert(Number(budgets.YOINK_RUST_SHUTDOWN_TIMEOUT_SECS) < delivery);

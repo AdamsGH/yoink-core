@@ -45,15 +45,26 @@ To disable VA-API, recreate `yoink` without the overlay.
 
 ## Upgrade the backend
 
-1. Review schema and persisted-request compatibility.
-2. Create a verified native backup.
-3. Build or download the matching release.
-4. Register the candidate with the [release manager](releases.md).
-5. Run `just --justfile backend/justfile release-deploy`.
-6. Check readiness, authentication, bot behavior, and the changed product.
+Version 0.6.0 requires [migration 28](../architecture/persistence.md#delivery-state-and-uncertainty). The release manager changes the image but does not migrate the database.
+
+1. Check schema and request compatibility. Keep the [backup utility](backup-restore.md) that matches the current database.
+2. Build or download the new image. Check the candidate with `just --justfile backend/justfile release-status` after [registration](releases.md).
+3. Stop the writer with `docker compose stop -t 165 yoink`. Check that it exited with code 0.
+4. Run `just backup run`. Verify the archive with `just backup restore latest`. Stop if either command fails.
+5. If the schema changes, run the migration and schema check below with the candidate image.
+6. Run `just --justfile backend/justfile release-deploy`. Check [readiness](installation.md#check-startup), authentication and the changed bot commands.
 7. Confirm the release only after human acceptance.
 
-The release manager does not run database migrations. A schema upgrade requires a stopped writer, an explicit migration with the selected compatible image, and a recovery plan. Do not start an older incompatible binary after that migration.
+For 0.6.0, run these commands from the repository root at step 5. The temporary override selects the candidate while `.env` still names the old image.
+
+```sh
+yoink_rust_image=yoink/rust-backend:0.6.0 docker compose run --rm --no-deps --pull never yoink migrate
+yoink_rust_image=yoink/rust-backend:0.6.0 docker compose run --rm --no-deps --pull never yoink check-schema
+```
+
+Both commands must print `database schema ready`. If either fails, keep the writer stopped. Review [recovery options](#rollback) before starting another image.
+
+Check `YOINK_RUST_DELIVERY_TIMEOUT_SECS` in existing `.env` files. An explicit value overrides the [new delivery deadline](../architecture/persistence.md#delivery-state-and-uncertainty).
 
 Backend deployment replaces only `yoink`. Frontend and auxiliary changes need separate image updates and container recreation.
 
