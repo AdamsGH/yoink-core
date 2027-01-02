@@ -50,6 +50,7 @@ test \"$PYTHONDONTWRITEBYTECODE\" = 1
 test \"$PATH\" = /usr/local/bin:/usr/bin:/bin
 test \"$LANG\" = C.UTF-8
 test \"$YOINK_WORKER_MAX_BYTES\" = 123
+test -z \"${{YOINK_WORKER_VAAPI:-}}\"
 test -z \"${{SENTINEL:-}}\"",
         runtime_file.display(),
         outside.display(),
@@ -64,6 +65,7 @@ test -z \"${{SENTINEL:-}}\"",
         .arg(script)
         .current_dir(&cwd)
         .env("SENTINEL", "must-not-leak")
+        .env("YOINK_WORKER_VAAPI", "1")
         .env("YOINK_WORKER_MAX_BYTES", "123")
         .output()
         .unwrap();

@@ -77,7 +77,7 @@ class ProviderRoutingTests(unittest.TestCase):
 
     def attempt(self, primary_failure=None, secondary_failure=None):
         calls = []
-        def download(request, settings, progress):
+        def download(request, settings, progress, *, timings=None):
             selected = request['options']['engine']
             calls.append(selected)
             Path('output.mp4').write_bytes(selected.encode())

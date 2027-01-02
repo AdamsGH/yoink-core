@@ -74,7 +74,7 @@ pub(super) fn category(kind: CachedMediaKind) -> MediaCategory {
 
 pub(super) fn build_cached_media(
     metadata: &[Option<(CachedMediaKind, u64)>],
-    file_ids: Vec<Option<String>>,
+    file_ids: Vec<(Option<String>, Option<String>)>,
 ) -> Option<Vec<CachedMedia>> {
     if metadata.is_empty() || metadata.len() != file_ids.len() {
         return None;
@@ -82,9 +82,12 @@ pub(super) fn build_cached_media(
     metadata
         .iter()
         .zip(file_ids)
-        .map(|(metadata, file_id)| {
+        .map(|(metadata, (file_id, cover))| {
             let (kind, size) = metadata.as_ref().copied()?;
-            CachedMedia::new(kind, file_id?, size).ok()
+            CachedMedia::new(kind, file_id?, size)
+                .ok()?
+                .with_cover_file_id(cover)
+                .ok()
         })
         .collect()
 }
@@ -180,18 +183,25 @@ mod tests {
         ];
         let valid = build_cached_media(
             &metadata,
-            vec![Some("valid-one".into()), Some("valid-two".into())],
+            vec![
+                (Some("valid-one".into()), None),
+                (Some("valid-two".into()), Some("cover".into())),
+            ],
         )
         .unwrap();
         assert_eq!(valid.len(), 2);
+        assert_eq!(valid[1].cover_file_id(), Some("cover"));
         assert!(
             build_cached_media(
                 &metadata,
-                vec![Some("valid-one".into()), Some("invalid id".into())],
+                vec![
+                    (Some("valid-one".into()), None),
+                    (Some("invalid id".into()), None)
+                ],
             )
             .is_none()
         );
-        assert!(build_cached_media(&metadata, vec![Some("only-one".into())]).is_none());
+        assert!(build_cached_media(&metadata, vec![(Some("only-one".into()), None)]).is_none());
     }
 
     #[test]

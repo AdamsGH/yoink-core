@@ -25,6 +25,24 @@ Bot API files mount read-only at `/telegram-files`. The runtime needs read/trave
 
 The combined YouTube service exposes only its private Unix socket to consumers. Its supervisor checks the providers and drains the gateway during shutdown. See [YouTube service operation](youtube-services.md).
 
+### Optional AMD clip encoding
+
+CPU encoding remains the default. The `docker-compose.vaapi.yaml` overlay maps one AMD DRM render node into the backend. It adds only the node's group and read/write access to the node. It does not expose a primary GPU node or enable privileged mode.
+
+1. Identify the AMD render node with `ls -l /dev/dri/by-path`. Confirm that its driver is `amdgpu`.
+2. Export `YOINK_VAAPI_RENDER_NODE` with the render node path. Export `YOINK_VAAPI_RENDER_GID` with the numeric group ID from `stat -c '%g' "$YOINK_VAAPI_RENDER_NODE"`.
+3. Use both Compose files with a backend release that includes VA-API support. Keep the same files in later Compose invocations while the option is active.
+
+```sh
+docker compose -f docker-compose.yaml -f docker-compose.vaapi.yaml up -d --no-deps yoink
+```
+
+Set `COMPOSE_FILE=docker-compose.yaml:docker-compose.vaapi.yaml` when you invoke the release manager with VA-API enabled. If the host render node disappears, remove the overlay before you recreate the backend.
+
+VA-API accelerates only the encode step of eligible H.264 MP4 clips. The CPU still decodes, trims, and scales the video. Eligible sources have one 8-bit 4:2:0 video stream, even dimensions, and at most 2,073,600 pixels. Neither dimension can exceed 1920 pixels. HDR uses the CPU. If the hardware encode fails or exceeds the file size limit, the worker uses the original CPU command.
+
+To disable VA-API, recreate `yoink` without the overlay.
+
 ## Upgrade the backend
 
 1. Review schema and persisted-request compatibility.

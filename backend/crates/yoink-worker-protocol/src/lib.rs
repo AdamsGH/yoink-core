@@ -544,18 +544,55 @@ pub enum ProgressStage {
     WritingArtifact,
 }
 
+/// Worker wall time, excluding queueing, startup and Telegram delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MediaTimings {
+    pub fetch_ms: u64,
+    pub processing_ms: u64,
+    pub clip_method: Option<ClipMethod>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipMethod {
+    SmartCut,
+    Vaapi,
+    Cpu,
+    Mixed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkerEventKind {
-    Progress { percent: f32, stage: ProgressStage },
-    Completed { artifacts: Vec<ArtifactDescriptor> },
-    SearchCompleted { entries: Vec<SearchEntry> },
-    MusicCompleted { result: MusicResult },
-    ContentCompleted { result: ContentResult },
+    Progress {
+        percent: f32,
+        stage: ProgressStage,
+    },
+    Completed {
+        artifacts: Vec<ArtifactDescriptor>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timings: Option<MediaTimings>,
+    },
+    SearchCompleted {
+        entries: Vec<SearchEntry>,
+    },
+    MusicCompleted {
+        result: MusicResult,
+    },
+    ContentCompleted {
+        result: ContentResult,
+    },
     ContentDenied,
-    FullContentCompleted { result: FullContentResult },
-    FullContentFailed { error: FullContentError },
-    Failure { class: FailureClass },
+    FullContentCompleted {
+        result: FullContentResult,
+    },
+    FullContentFailed {
+        error: FullContentError,
+    },
+    Failure {
+        class: FailureClass,
+    },
     CancellationAcknowledged,
 }
 
@@ -643,7 +680,7 @@ impl WorkerEvent {
                 Err(ProtocolError::InvalidEvent)
             }
             WorkerEventKind::SearchCompleted { entries } => validate_entries(entries),
-            WorkerEventKind::Completed { artifacts } => {
+            WorkerEventKind::Completed { artifacts, .. } => {
                 if artifacts.is_empty() {
                     return Err(ProtocolError::InvalidEvent);
                 }
@@ -798,6 +835,11 @@ mod tests {
         assert_eq!(decoded, request);
 
         let source = event(WorkerEventKind::Completed {
+            timings: Some(MediaTimings {
+                fetch_ms: 42,
+                processing_ms: 21,
+                clip_method: Some(ClipMethod::SmartCut),
+            }),
             artifacts: vec![ArtifactDescriptor {
                 media_info: None,
                 video: None,
@@ -1096,6 +1138,7 @@ mod tests {
             stage: ProgressStage::Fetching,
         };
         let complete = WorkerEventKind::Completed {
+            timings: None,
             artifacts: vec![ArtifactDescriptor {
                 media_info: None,
                 video: None,
@@ -1145,7 +1188,10 @@ mod tests {
 
     #[test]
     fn rejects_completed_events_without_artifacts() {
-        let complete = event(WorkerEventKind::Completed { artifacts: vec![] });
+        let complete = event(WorkerEventKind::Completed {
+            artifacts: vec![],
+            timings: None,
+        });
         assert_eq!(complete.validate(), Err(ProtocolError::InvalidEvent));
         let frame = br#"{"version":2,"operation_id":"4f15ab1d-8f81-4886-999d-44c26db8b9ce","attempt":1,"event":{"type":"completed","artifacts":[]}}"#;
         assert_eq!(decode_event_frame(frame), Err(ProtocolError::InvalidEvent));

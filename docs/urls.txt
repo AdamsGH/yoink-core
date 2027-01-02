@@ -17,7 +17,7 @@ docs/development/fixtures/youtube.md Development-Fixtures-Youtube #youtube-servi
 docs/development/local-ci.md Development-Local-Ci #local-github-ci #requirements #commands #source-snapshot #isolation-and-cleanup
 docs/development/media-fixtures.md Development-Media-Fixtures #media-acceptance-fixtures #runtime-and-guarantees #isolated-container-layout #worker-boundary #verification-limits
 docs/development/verification.md Development-Verification #development-and-verification #main-gates #focused-checks #native-database-lifecycle #integration-fixtures
-docs/development/workers.md Development-Workers #worker-development #task-families #execution-and-network-policy #local-media-tools #source-metadata-and-artifacts #limits #container-backed-tests
+docs/development/workers.md Development-Workers #worker-development #task-families #execution-and-network-policy #local-media-tools #source-metadata-and-artifacts #limits #timing-a-download #errors #container-backed-tests
 docs/features/downloads/README.md Downloads #downloads #common-commands #settings #authentication-and-history
 docs/features/downloads/compatibility.md Downloads-Compatibility #downloader-commands-and-compatibility #command-contract #playlists-and-clips #plain-url-messages #per-download-quality-choice #saved-settings-and-overrides #subtitle-preferences #quotas-and-active-work #personal-cookies-and-proxy-usage #group-and-topic-boundary #progress-message-lifecycle #versioned-automatic-provider-routing #verification-boundary
 docs/features/downloads/cookies.md Downloads-Cookies #cookies-and-youtube-authentication #personal-cookies #browser-tokens #webapp-origin #api-routes #pool-access #youtube-oauth #polling-and-shutdown #verification
@@ -43,7 +43,7 @@ docs/features/stats/import.md Stats-Import #import-telegram-desktop-chat-history
 docs/learn.md Learn #how-yoink-handles-a-request #telegram-and-the-mini-app #current-access #group-history #import-jobs #text-index
 docs/operations/backup-restore.md Operations-Backup-Restore #native-backup-and-restore #commands-and-ownership #container-cli #format-and-validation #failure-and-crash-recovery #verification-and-limits
 docs/operations/configuration.md Operations-Configuration #configuration #standalone-and-compose-defaults #core-credentials #database-and-scratch-storage #authentication-and-authorization #product-configuration #proxy-routing-and-network-access #deadlines
-docs/operations/deployment.md Operations-Deployment #deployment-and-rollback #services #state-and-isolation #upgrade-the-backend #rollback #backup-and-restore #legacy-migration
+docs/operations/deployment.md Operations-Deployment #deployment-and-rollback #services #state-and-isolation #optional-amd-clip-encoding #upgrade-the-backend #rollback #backup-and-restore #legacy-migration
 docs/operations/import.md Operations-Import #postgresql-data-import #source-and-destination #conversion-contract #publication-and-recovery #cutover-remains-explicit #acceptance
 docs/operations/installation.md Operations-Installation #installation #prerequisites #configure-the-instance #provision-the-bot-api-dependency #build-from-source #use-published-images #check-startup
 docs/operations/publication.md Operations-Publication #image-publication #published-images #publish-a-release #registry-access #documentation-and-wiki

@@ -35,12 +35,18 @@ impl Counter {
 pub enum Histogram {
     ApiResponse,
     DownloadDuration,
+    MediaFetch,
+    MediaProcessing,
+    TelegramDelivery,
 }
 impl Histogram {
     fn name(self) -> &'static str {
         match self {
             Self::ApiResponse => "api_response_seconds",
             Self::DownloadDuration => "download_duration_seconds",
+            Self::MediaFetch => "media_fetch_seconds",
+            Self::MediaProcessing => "media_processing_seconds",
+            Self::TelegramDelivery => "telegram_delivery_seconds",
         }
     }
 }

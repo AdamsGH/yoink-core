@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from failures import classify_error as _classify_error
 from format_engine import validate_options as validate_format_options
-from media_engine import MediaFailure, download_media
+from media_engine import MediaFailure, MediaTimings, download_media
 from network_guard import configure_proxy, guard_context, validate_source_url
 from proxy_tunnel import proxy_route
 from subtitle_engine import validate_options as validate_subtitle_options
@@ -287,8 +287,10 @@ def _download(request: dict[str, Any], settings: Settings) -> None:
             validate_source_url(request["source_url"], settings.allowed_private_origins)
             with proxy_route(network.get("proxy_url"), settings.socket_timeout_secs) as proxy:
                 routed = {**request, "network": {**network, "proxy_url": proxy}}
-                artifacts = download_media(routed, settings, progress)
-        _emit({**_event_prefix(request), "event": {"type": "completed", "artifacts": artifacts}})
+                timings = MediaTimings()
+                artifacts = download_media(routed, settings, progress, timings=timings)
+                report = timings.report()
+        _emit({**_event_prefix(request), "event": {"type": "completed", "artifacts": artifacts, "timings": report}})
     except BaseException as exc:
         _failure(request, _classify_error(exc))
 

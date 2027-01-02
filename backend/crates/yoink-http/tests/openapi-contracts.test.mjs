@@ -182,7 +182,10 @@ test('Music, Stats imports and metrics document actual response and intake shape
   const metrics = response('/metrics');
   assert.deepEqual(Object.keys(metrics.properties).sort(), ['counters', 'histograms', 'uptime_seconds']);
   assert.equal(Object.keys(metrics.properties.counters.properties).length, 8);
-  assert.equal(Object.keys(metrics.properties.histograms.properties).length, 2);
+  assert.deepEqual(Object.keys(metrics.properties.histograms.properties).sort(), [
+    'api_response_seconds', 'download_duration_seconds', 'media_fetch_seconds',
+    'media_processing_seconds', 'telegram_delivery_seconds',
+  ]);
   const imported = response('/api/v1/stats/import', 'post');
   assert.deepEqual(imported.properties.status.enum, ['running', 'done', 'error']);
   assert.deepEqual(response('/api/v1/stats/import/{job_id}').properties, imported.properties);

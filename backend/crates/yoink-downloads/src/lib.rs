@@ -59,6 +59,7 @@ pub type DeliveryFuture<'a> =
 pub struct DeliveredMedia {
     pub message_id: i64,
     pub file_id: Option<String>,
+    pub cover_file_id: Option<String>,
 }
 
 impl std::fmt::Debug for DeliveredMedia {
@@ -856,6 +857,7 @@ impl DownloadService {
             None
         };
         let work_started = std::time::Instant::now();
+        let mut worker_timings = None;
         let artifacts: Vec<DeliveryArtifact> = if let Some(media) = cache_hit {
             if let Some(metrics) = &self.metrics {
                 metrics.increment(Counter::CacheHits, 1);
@@ -879,15 +881,15 @@ impl DownloadService {
                     metrics.increment(Counter::Downloads, 1);
                 }
                 executor
-                    .execute_with_progress(&worker_request, child_cancel.clone(), Some(progress_tx))
+                    .execute_measured(&worker_request, child_cancel.clone(), Some(progress_tx))
                     .await
             };
             tokio::pin!(execution);
             let mut progress_open = true;
-            let artifacts = loop {
+            let result = loop {
                 tokio::select! {
                     result = &mut execution => match result {
-                        Ok(artifacts) => break artifacts,
+                        Ok(result) => break result,
                         Err(error) => {
                             child_cancel.cancel();
                             drop(heartbeat);
@@ -934,7 +936,19 @@ impl DownloadService {
                     }
                 }
             };
-            artifacts
+            worker_timings = result.timings;
+            if let Some(timing) = worker_timings {
+                tracing::info!(
+                    operation_id = %claim.operation_id,
+                    attempt = claim.attempt,
+                    fetch_ms = timing.fetch_ms,
+                    processing_ms = timing.processing_ms,
+                    clip_method = ?timing.clip_method,
+                    "media worker completed"
+                );
+            }
+            result
+                .artifacts
                 .into_iter()
                 .map(DeliveryArtifact::Upload)
                 .collect()
@@ -1038,6 +1052,7 @@ impl DownloadService {
             .ok_or(DownloadError::InvalidInput)?;
         let mut cancellation_seen = false;
         let mut confirmed_file_ids = Vec::new();
+        let mut delivery_time = Duration::ZERO;
         let mut work_failed = false;
         for (ordinal, unit) in units.into_iter().enumerate() {
             let ordinal = ordinal as u32;
@@ -1152,6 +1167,7 @@ impl DownloadService {
                 .filter_map(|index| artifacts[*index].take())
                 .collect();
             let activity_cancel = shutdown.child_token();
+            let send_started = std::time::Instant::now();
             let delivery = self.delivery.deliver_with_presentation(
                 target,
                 claim.request.params().send_as_file(),
@@ -1201,6 +1217,17 @@ impl DownloadService {
                     },
                 }
             };
+            let elapsed = send_started.elapsed();
+            delivery_time += elapsed;
+            tracing::info!(
+                operation_id = %claim.operation_id,
+                attempt = claim.attempt,
+                ordinal,
+                delivery_ms = elapsed.as_millis() as u64,
+                delivered = matches!(outcome, DeliveryOutcome::Delivered(_)),
+                cached = cached_revision.is_some(),
+                "telegram media delivery finished"
+            );
             let known_rejection = !heartbeat_failed
                 && matches!(
                     &outcome,
@@ -1308,7 +1335,11 @@ impl DownloadService {
                 }
                 Ok((true, false, Some(receipts))) => {
                     diagnostic_confirmed = diagnostic.is_some();
-                    confirmed_file_ids.extend(receipts.into_iter().map(|receipt| receipt.file_id));
+                    confirmed_file_ids.extend(
+                        receipts
+                            .into_iter()
+                            .map(|receipt| (receipt.file_id, receipt.cover_file_id)),
+                    );
                 }
                 Ok((true, false, None)) => break,
             }
@@ -1340,6 +1371,17 @@ impl DownloadService {
             if confirmed_file_ids.len() == artifacts.len() {
                 metrics.increment(Counter::DownloadsOk, 1);
                 metrics.increment(Counter::DownloadBytes, work_bytes);
+                if let Some(timing) = worker_timings {
+                    metrics.observe(
+                        Histogram::MediaFetch,
+                        Duration::from_millis(timing.fetch_ms).as_secs_f64(),
+                    );
+                    metrics.observe(
+                        Histogram::MediaProcessing,
+                        Duration::from_millis(timing.processing_ms).as_secs_f64(),
+                    );
+                }
+                metrics.observe(Histogram::TelegramDelivery, delivery_time.as_secs_f64());
                 metrics.observe(
                     Histogram::DownloadDuration,
                     work_started.elapsed().as_secs_f64(),

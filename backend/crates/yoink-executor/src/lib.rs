@@ -30,6 +30,8 @@ const MAX_FILES: usize = 512;
 const MAX_ARTIFACTS: usize = 100;
 const MAX_SNIFF_BYTES: usize = 64;
 
+mod clip_preview;
+
 #[derive(Clone)]
 pub struct Executor {
     config: ExecutorConfig,
@@ -132,6 +134,7 @@ pub struct ValidatedArtifact {
     pub metadata: Option<yoink_domain::ContentMetadata>,
     pub media_info: Option<yoink_worker_protocol::MediaInfoReport>,
     pub video: Option<yoink_worker_protocol::VideoPresentation>,
+    clip_preview: Option<Vec<u8>>,
 }
 
 impl ValidatedArtifact {
@@ -139,6 +142,10 @@ impl ValidatedArtifact {
     /// streaming: the private executor workspace is removed when execute returns.
     pub fn file(&self) -> &File {
         &self.file
+    }
+
+    pub fn clip_preview(&self) -> Option<&[u8]> {
+        self.clip_preview.as_deref()
     }
 
     /// Consumes this artifact and returns its open descriptor. The descriptor
@@ -194,8 +201,13 @@ enum ExecutionRequest<'a> {
     Content(&'a yoink_worker_protocol::ContentRequest),
     FullContent(&'a yoink_worker_protocol::FullContentRequest),
 }
+pub struct MediaExecution {
+    pub artifacts: Vec<ValidatedArtifact>,
+    pub timings: Option<yoink_worker_protocol::MediaTimings>,
+}
+
 enum ExecutionOutput {
-    Media(Vec<ValidatedArtifact>),
+    Media(MediaExecution),
     Search(Vec<SearchEntry>),
     Music(yoink_worker_protocol::MusicResult),
     Content(yoink_worker_protocol::ContentResult),
@@ -341,11 +353,23 @@ impl Executor {
         cancel: CancellationToken,
         progress: Option<tokio::sync::watch::Sender<Option<WorkerProgress>>>,
     ) -> Result<Vec<ValidatedArtifact>, ExecutorError> {
+        Ok(self
+            .execute_measured(request, cancel, progress)
+            .await?
+            .artifacts)
+    }
+
+    pub async fn execute_measured(
+        &self,
+        request: &WorkerRequest,
+        cancel: CancellationToken,
+        progress: Option<tokio::sync::watch::Sender<Option<WorkerProgress>>>,
+    ) -> Result<MediaExecution, ExecutorError> {
         match self
             .execute_inner(ExecutionRequest::Media(request), cancel, progress)
             .await?
         {
-            ExecutionOutput::Media(artifacts) => Ok(artifacts),
+            ExecutionOutput::Media(result) => Ok(result),
             _ => Err(ExecutorError::Protocol),
         }
     }
@@ -421,7 +445,7 @@ impl Executor {
             .execute_music_owned(request.clone(), cancel, self.clone())
             .await?
         {
-            ExecutionOutput::Media(artifacts) => Ok(artifacts),
+            ExecutionOutput::Media(result) => Ok(result.artifacts),
             _ => Err(ExecutorError::Protocol),
         }
     }
@@ -635,6 +659,7 @@ impl Executor {
                 "/run/yoink-youtube-auth/adapter.sock",
             );
         }
+        let started = Instant::now();
         let mut child = command.spawn().map_err(|_| ExecutorError::Spawn)?;
         let pid = child.id().ok_or(ExecutorError::Spawn)?;
         let group_pid = i32::try_from(pid)
@@ -823,7 +848,7 @@ impl Executor {
                 _ => Err(ExecutorError::Protocol),
             };
         }
-        let WorkerEventKind::Completed { artifacts } = event else {
+        let WorkerEventKind::Completed { artifacts, timings } = event else {
             return match event {
                 WorkerEventKind::Failure { class } => Err(ExecutorError::Worker(class)),
                 WorkerEventKind::CancellationAcknowledged => Err(ExecutorError::Cancelled),
@@ -857,6 +882,10 @@ impl Executor {
             ExecutionRequest::Media(WorkerRequest { task: yoink_worker_protocol::TaskKind::Download {
                 media_mode: yoink_worker_protocol::MediaMode::Links | yoink_worker_protocol::MediaMode::AudioLinks
             }, .. }));
+        let allow_clip_preview = matches!(&request,
+            ExecutionRequest::Media(WorkerRequest { task: yoink_worker_protocol::TaskKind::Download {
+                media_mode: yoink_worker_protocol::MediaMode::Video | yoink_worker_protocol::MediaMode::Best
+            }, options, .. }) if !options.clips.is_empty());
         let allow_media_info = matches!(&request,
             ExecutionRequest::Media(WorkerRequest { task: yoink_worker_protocol::TaskKind::Download {
                 media_mode: yoink_worker_protocol::MediaMode::Video | yoink_worker_protocol::MediaMode::Audio | yoink_worker_protocol::MediaMode::Image | yoink_worker_protocol::MediaMode::Best
@@ -870,7 +899,7 @@ impl Executor {
                 if (formats_report || links_report) && artifacts.len() != 1 {
                     return Err(ExecutorError::UnsafeArtifact);
                 }
-                let mut artifact = load_artifact_kind(&workspace, descriptor, limit, formats_report, links_report)?;
+                let mut artifact = load_artifact_kind(&workspace, descriptor, limit, formats_report, links_report, allow_clip_preview)?;
                 if !allow_media_info || artifacts.len() != 1 { artifact.media_info = None; }
                 total = total.checked_add(artifact.size_bytes).ok_or(ExecutorError::ResourceLimit)?;
                 if total > workspace_limit {
@@ -891,7 +920,11 @@ impl Executor {
             }
             result = artifact_task => result.map_err(|_| ExecutorError::Io)??,
         };
-        Ok(ExecutionOutput::Media(artifacts))
+        // A bad timing sample must neither skew metrics nor discard valid media.
+        let timings = timings.filter(|t| {
+            u128::from(t.fetch_ms) + u128::from(t.processing_ms) <= started.elapsed().as_millis()
+        });
+        Ok(ExecutionOutput::Media(MediaExecution { artifacts, timings }))
         }.await;
         terminate_group(pid);
         let _ = child.wait().await;
@@ -1061,22 +1094,32 @@ fn workspace_usage(root: &Path, limit: u64) -> Result<u64, WorkspaceError> {
     let mut bytes = 0u64;
     let mut count = 0usize;
     while let Some(dir) = pending.pop() {
-        for item in std::fs::read_dir(dir).map_err(|_| WorkspaceError::Io)? {
+        // A clip can finish and remove its scratch directory between monitor reads.
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if dir != root && error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(WorkspaceError::Io),
+        };
+        for item in entries {
             let item = item.map_err(|_| WorkspaceError::Io)?;
             count += 1;
             if count > MAX_FILES {
                 return Err(WorkspaceError::Limit);
             }
-            let meta = item.file_type().map_err(|_| WorkspaceError::Io)?;
+            // DirEntry::metadata does not follow symlinks. Count each file from
+            // one snapshot, including when a segment is renamed during the scan.
+            let meta = match item.metadata() {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(WorkspaceError::Io),
+            };
             if meta.is_symlink() || (!meta.is_file() && !meta.is_dir()) {
                 return Err(WorkspaceError::Unsafe);
             }
             if meta.is_dir() {
                 pending.push(item.path());
             } else {
-                bytes = bytes
-                    .checked_add(item.metadata().map_err(|_| WorkspaceError::Io)?.len())
-                    .ok_or(WorkspaceError::Limit)?;
+                bytes = bytes.checked_add(meta.len()).ok_or(WorkspaceError::Limit)?;
                 if bytes > limit {
                     return Err(WorkspaceError::Limit);
                 }
@@ -1093,7 +1136,7 @@ fn load_artifact(
     limit: u64,
     formats_report: bool,
 ) -> Result<ValidatedArtifact, ExecutorError> {
-    load_artifact_kind(root, descriptor, limit, formats_report, false)
+    load_artifact_kind(root, descriptor, limit, formats_report, false, false)
 }
 
 fn load_artifact_kind(
@@ -1102,6 +1145,7 @@ fn load_artifact_kind(
     limit: u64,
     formats_report: bool,
     links_report: bool,
+    allow_clip_preview: bool,
 ) -> Result<ValidatedArtifact, ExecutorError> {
     let path = Path::new(descriptor.path.as_str());
     let components: Vec<_> = path.components().collect();
@@ -1174,6 +1218,7 @@ fn load_artifact_kind(
             metadata: None,
             media_info: None,
             video: None,
+            clip_preview: None,
         });
     }
     if formats_report {
@@ -1202,6 +1247,7 @@ fn load_artifact_kind(
             metadata: descriptor.metadata.clone(),
             media_info: None,
             video: None,
+            clip_preview: None,
         });
     }
     let mut header = [0u8; MAX_SNIFF_BYTES];
@@ -1311,6 +1357,11 @@ fn load_artifact_kind(
         metadata: descriptor.metadata.clone(),
         media_info: descriptor.media_info.clone(),
         video: descriptor.video,
+        clip_preview: if allow_clip_preview && media_type == "video/mp4" {
+            clip_preview::load(&dir_fd, final_name)
+        } else {
+            None
+        },
     })
 }
 
@@ -1605,6 +1656,7 @@ mod tests {
         let artifact = ValidatedArtifact {
             media_info: None,
             video: None,
+            clip_preview: None,
             metadata: None,
             file: File::open("/dev/null").unwrap(),
             filename: "media.mp4".into(),
@@ -1775,6 +1827,59 @@ mod tests {
             options: yoink_worker_protocol::DownloadOptions::default(),
             network: None,
         }
+    }
+
+    #[test]
+    fn workspace_monitor_handles_transient_clip_segments_without_relaxing_limits() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path();
+        std::fs::write(work.join("source.ts"), [0; 16]).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..100 {
+                    let scratch = tempfile::tempdir_in(work).unwrap();
+                    std::fs::write(scratch.path().join("head.ts"), [0; 16]).unwrap();
+                }
+            });
+            for _ in 0..500 {
+                assert!(workspace_usage(work, 32).unwrap() >= 16);
+            }
+        });
+        assert_eq!(workspace_usage(work, 15), Err(WorkspaceError::Limit));
+        std::os::unix::fs::symlink("source.ts", work.join("link")).unwrap();
+        assert_eq!(workspace_usage(work, 32), Err(WorkspaceError::Unsafe));
+    }
+
+    #[tokio::test]
+    async fn clip_preview_is_optional_and_loaded_only_for_clips() {
+        let root = tempfile::tempdir().unwrap();
+        let mut clip = request();
+        clip.options.clips.push(yoink_worker_protocol::ClipRange {
+            start_seconds: 1.0,
+            end_seconds: 2.0,
+        });
+        for (mode, request, expected) in [
+            ("clip-preview", clip.clone(), true),
+            ("clip-preview", request(), false),
+            ("clip-preview-invalid", clip.clone(), false),
+            ("clip-preview-missing", clip, false),
+        ] {
+            let artifacts = process_executor(mode, root.path())
+                .execute(&request, CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(artifacts.len(), 2);
+            for mut artifact in artifacts {
+                let expected =
+                    expected.then_some(include_bytes!("../tests/clip-preview.jpg").as_slice());
+                assert_eq!(artifact.clip_preview(), expected, "{mode}");
+                let mut data = Vec::new();
+                artifact.file.read_to_end(&mut data).unwrap();
+                assert_eq!(data.len() as u64, artifact.size_bytes);
+                assert_eq!(&data[4..8], b"ftyp");
+            }
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[tokio::test]
@@ -2509,17 +2614,17 @@ mod direct_links_artifact_tests {
             media_info: None,
             video: None,
         };
-        let a = load_artifact_kind(temp.path(), &descriptor, 4096, false, true).unwrap();
+        let a = load_artifact_kind(temp.path(), &descriptor, 4096, false, true, false).unwrap();
         assert_eq!(a.filename, "links.json");
         assert!(!format!("{a:?}").contains("signature"));
-        assert!(load_artifact_kind(temp.path(), &descriptor, 4096, true, false).is_err());
-        assert!(load_artifact_kind(temp.path(), &descriptor, 4096, false, false).is_err());
+        assert!(load_artifact_kind(temp.path(), &descriptor, 4096, true, false, false).is_err());
+        assert!(load_artifact_kind(temp.path(), &descriptor, 4096, false, false, false).is_err());
         descriptor.media_type = "text/plain".into();
-        assert!(load_artifact_kind(temp.path(), &descriptor, 4096, false, true).is_err());
+        assert!(load_artifact_kind(temp.path(), &descriptor, 4096, false, true, false).is_err());
         descriptor.media_type = "application/json".into();
         std::fs::remove_file(temp.path().join("links.json")).unwrap();
         std::fs::write(temp.path().join("outside"), bytes).unwrap();
         std::os::unix::fs::symlink("outside", temp.path().join("links.json")).unwrap();
-        assert!(load_artifact_kind(temp.path(), &descriptor, 4096, false, true).is_err());
+        assert!(load_artifact_kind(temp.path(), &descriptor, 4096, false, true, false).is_err());
     }
 }

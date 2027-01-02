@@ -53,6 +53,14 @@ FFmpeg output growth renews the processing timeout. HLS clips report completed f
 
 Standalone worker settings use `YOINK_WORKER_*`. Native server configuration uses its typed `YOINK_RUST_*` controls. These namespaces are not interchangeable.
 
+## Timing a download
+
+Match `media worker completed` and `telegram media delivery finished` by operation ID and attempt. The worker reports `fetch_ms` for source preparation and transfer, `processing_ms` for local work, and the clip method. HLS clips can alternate between downloading and encoding. The worker subtracts rendering time from the fetch phase. Delivery logs report `delivery_ms` for each Telegram request unit, including cached sends. Cache hits have no worker phase.
+
+For successful fresh downloads, `/metrics` reports `media_fetch_seconds`, `media_processing_seconds`, and `telegram_delivery_seconds`. The latter sums delivery units per operation. The existing `download_duration_seconds` also includes worker startup and server-side checks. Older workers can omit the phase measurements.
+
+## Errors
+
 Budget failures and expected upstream failures map to fixed categories. Raw exceptions, credential contents, source query values, and library stderr must not enter public diagnostics.
 
 ## Container-backed tests

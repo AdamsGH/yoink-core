@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import tool_guard
+from clip_preview import sidecar, write_preview
 from content_metadata import MetadataCollector
 from failures import MediaFailure, classify_error, exception_chain
 from format_engine import download_format_report
@@ -406,10 +407,49 @@ def _gallery_download(url: str, workspace: Path, progress: Callable[[float], Non
     return completed
 
 
+class MediaTimings:
+    """Partition worker time even when HLS fetches and encodes clips alternately."""
+
+    def __init__(self):
+        self.started = time.monotonic_ns()
+        self.fetch_ns = None
+        self.interleaved_ns = 0
+        self.clip_method = None
+
+    def finish_fetch(self):
+        self.fetch_ns = time.monotonic_ns() - self.started - self.interleaved_ns
+
+    def render(self, command, timeout, output_limit):
+        before = time.monotonic_ns()
+        method = _render_clip(command, timeout, output_limit)
+        if self.fetch_ns is None:
+            self.interleaved_ns += time.monotonic_ns() - before
+        self.clip_method = method if self.clip_method in (None, method) else "mixed"
+
+    def report(self):
+        total = time.monotonic_ns() - self.started
+        fetch = self.fetch_ns if self.fetch_ns is not None else total
+        return {"fetch_ms": fetch // 1_000_000, "processing_ms": (total - fetch) // 1_000_000,
+                "clip_method": self.clip_method}
+
+
+def _render_clip(command, timeout, output_limit):
+    if "-c:v" in command and command[command.index("-c:v") + 1] == "libx264":
+        from smart_cut import try_smart_cut
+        from vaapi import try_vaapi
+        if try_smart_cut(command, timeout, output_limit, _bounded_output):
+            return "smart_cut"
+        if try_vaapi(command, timeout, output_limit, _bounded_output):
+            return "vaapi"
+    _bounded_output(command, timeout, output_limit)
+    return "cpu"
+
+
 def download_media(request: dict[str, Any], settings: Any,
                    emit_progress: Callable[[float], None], *,
-                   youtube_dl_factory=None) -> list[dict[str, Any]]:
+                   youtube_dl_factory=None, timings: MediaTimings | None = None) -> list[dict[str, Any]]:
     """Download and process one request in its already-private current directory."""
+    timings = timings or MediaTimings()
     workspace = Path.cwd().resolve()
     socket_timeout = int(settings.socket_timeout_secs)
     timeout = int(settings.processing_timeout_secs)
@@ -427,7 +467,7 @@ def download_media(request: dict[str, Any], settings: Any,
     if engine in ("gallery", "auto_gallery_v1", "auto_fallback_v1") and mode in ("formats", "subtitles", "links", "audio_links"):
         raise MediaFailure("invalid_media")
     if engine == "auto_fallback_v1":
-        return _provider_fallback(request, settings, emit_progress)
+        return _provider_fallback(request, settings, emit_progress, timings)
     gallery = mode == "image" or engine in ("gallery", "auto_gallery_v1")
     if mode == "formats" and (
         options.get("max_height") is not None or options.get("playlist") is not None
@@ -594,7 +634,7 @@ def download_media(request: dict[str, Any], settings: Any,
                                     info = range_downloader.extract_info(request["source_url"], download=False)
                                     metadata.add(info)
                                     ranged_sources = download(info, clips, workspace, range_downloader, options, mode,
-                                                              max_bytes, max_total, ffmpeg, _ffmpeg_args, _bounded_output, timeout, emit_progress)
+                                                              max_bytes, max_total, ffmpeg, _ffmpeg_args, timings.render, timeout, emit_progress)
                                 clips = []
                                 return_code = 0
                         else:
@@ -611,6 +651,7 @@ def download_media(request: dict[str, Any], settings: Any,
                 if return_code:
                     # No structured provider error survived: do not infer provider authority.
                     raise MediaFailure("source_unavailable")
+        timings.finish_fetch()
         emit_progress(75.0)
         sources = sorted((p for p in workspace.iterdir() if p.is_file() and p.name.startswith("source-")), key=lambda p: p.name)
         if ranged_sources is not None:
@@ -648,7 +689,7 @@ def download_media(request: dict[str, Any], settings: Any,
                     extension = ({"best": "m4a", "aac": "m4a", "mp3": "mp3", "opus": "opus"}[options.get("audio_codec", "best")]
                                  if mode == "audio" else options.get("container", "mp4"))
                     out = workspace / f"clip-{source_index:03d}-{clip_index:02d}.{extension}"
-                    _bounded_output(_ffmpeg_args(ffmpeg, source, out, options, mode, clip), timeout, 64 * 1024)
+                    timings.render(_ffmpeg_args(ffmpeg, source, out, options, mode, clip), timeout, 64 * 1024)
                     produced.append(out)
                     if len(produced) > max_items:
                         raise MediaFailure("resource_limit")
@@ -679,6 +720,7 @@ def download_media(request: dict[str, Any], settings: Any,
             raise MediaFailure("resource_limit")
         total = 0
         result = []
+        previews = []
         for path in produced:
             size = _check_size(path, max_bytes)
             total += size
@@ -692,9 +734,17 @@ def download_media(request: dict[str, Any], settings: Any,
             artifact = {"path": path.name, "size_bytes": size, "media_type": media_type, "metadata": metadata.finish()}
             if media_type == "video/mp4" and (video := video_presentation(path, size, probed)):
                 artifact["video"] = video
+                # The ranged HLS path clears the local clips list after cutting.
+                if options.get("clips"):
+                    previews.append((path, float(probed["format"]["duration"])))
             if options.get("media_info", False) and len(produced) == 1 and path.suffix.lower() != ".zip":
                 artifact["media_info"] = local_media_info(probed, size)
             result.append(artifact)
+        # Reserve space for every primary artifact before using any budget for previews.
+        deadline = time.monotonic() + min(timeout, 6)
+        for path, duration in previews:
+            clip_deadline = min(deadline, time.monotonic() + 2)
+            total += write_preview(path, duration, ffmpeg, _bounded_output, clip_deadline, max_total - total)
         if not result:
             raise MediaFailure("invalid_media")
         emit_progress(100.0)
@@ -711,7 +761,7 @@ def download_media(request: dict[str, Any], settings: Any,
                 pass
 
 
-def _provider_fallback(request, settings, emit_progress):
+def _provider_fallback(request, settings, emit_progress, timings=None):
     """Attempt-local files and metadata: publish only a wholly successful provider."""
     parent = Path.cwd().resolve()
     for engine in ("yt_dlp", "gallery"):
@@ -720,7 +770,7 @@ def _provider_fallback(request, settings, emit_progress):
             local = {**request, "options": {**request.get("options", {}), "engine": engine}}
             try:
                 os.chdir(attempt)
-                artifacts = download_media(local, settings, emit_progress)
+                artifacts = download_media(local, settings, emit_progress, timings=timings)
             except MediaFailure as exc:
                 if engine != "yt_dlp" or not provider_fallback_allowed(exc):
                     raise
@@ -729,6 +779,12 @@ def _provider_fallback(request, settings, emit_progress):
                 os.chdir(parent)
             for artifact in artifacts:
                 shutil.move(str(attempt / artifact["path"]), parent / artifact["path"])
+                preview = sidecar(attempt / artifact["path"])
+                if preview.is_file() and not preview.is_symlink():
+                    try:
+                        preview.rename(sidecar(parent / artifact["path"]))
+                    except OSError:
+                        pass
             return artifacts
     raise MediaFailure("source_unavailable")
 

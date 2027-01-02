@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    env,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    env, fs,
+    os::unix::{
+        fs::{FileTypeExt, MetadataExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::Command,
 };
@@ -13,6 +16,7 @@ use landlock::{
 };
 
 const ERROR: &str = "worker launcher failed";
+const VAAPI_NODE: &str = "/dev/dri/renderD191";
 
 const WORKER_ENV: [&str; 8] = [
     "YOINK_YOUTUBE_AUTH_SOCKET",
@@ -66,7 +70,12 @@ fn run() -> Result<(), ()> {
     {
         return Err(());
     }
-    apply_confinement(&cwd)?;
+    let vaapi_sysfs = if args.is_empty() {
+        amd_render_node()
+    } else {
+        None
+    };
+    apply_confinement(&cwd, vaapi_sysfs.as_deref())?;
 
     if check_only {
         return Ok(());
@@ -86,6 +95,9 @@ fn run() -> Result<(), ()> {
         .env("DENO_DIR", "/usr/local/share/deno")
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .envs(allowed_env);
+    if vaapi_sysfs.is_some() {
+        command.env("YOINK_WORKER_VAAPI", "1");
+    }
     let _error = command.exec();
     Err(())
 }
@@ -118,7 +130,25 @@ fn validate_cwd(cwd: &Path) -> Result<(), ()> {
     Ok(())
 }
 
-fn apply_confinement(cwd: &Path) -> Result<(), ()> {
+fn drm_render_minor(rdev: u64) -> Option<u64> {
+    // Linux dev_t: DRM major 226 and the original 64 render minors.
+    let minor = rdev & 0xff;
+    ((rdev >> 8) == 226 && (128..192).contains(&minor)).then_some(minor)
+}
+
+fn amd_render_node() -> Option<PathBuf> {
+    let metadata = fs::symlink_metadata(VAAPI_NODE).ok()?;
+    if !metadata.file_type().is_char_device() {
+        return None;
+    }
+    let minor = drm_render_minor(metadata.rdev())?;
+    let sysfs = PathBuf::from(format!("/sys/dev/char/226:{minor}/device"));
+    let vendor = fs::read_to_string(sysfs.join("vendor")).ok()?;
+    let driver = fs::read_link(sysfs.join("driver")).ok()?;
+    (vendor.trim() == "0x1002" && driver.ends_with("amdgpu")).then_some(sysfs)
+}
+
+fn apply_confinement(cwd: &Path, vaapi_sysfs: Option<&Path>) -> Result<(), ()> {
     let abi = ABI::V6;
     let mut readonly = vec![
         PathBuf::from("/usr"),
@@ -153,6 +183,25 @@ fn apply_confinement(cwd: &Path) -> Result<(), ()> {
         &[cwd.to_path_buf()],
         AccessFs::from_all(abi),
     ));
+    if let Some(sysfs) = vaapi_sysfs {
+        rules.extend(path_beneath_rules(
+            [VAAPI_NODE],
+            AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::IoctlDev,
+        ));
+        // libdrm enumerates node names and reads PCI identity for this device.
+        rules.extend(path_beneath_rules(["/dev/dri"], AccessFs::ReadDir));
+        rules.extend(path_beneath_rules(
+            [
+                "vendor",
+                "device",
+                "subsystem_vendor",
+                "subsystem_device",
+                "uevent",
+            ]
+            .map(|name| sysfs.join(name)),
+            AccessFs::ReadFile,
+        ));
+    }
 
     let status = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
@@ -174,7 +223,15 @@ fn apply_confinement(cwd: &Path) -> Result<(), ()> {
 
 #[cfg(test)]
 mod tests {
-    use super::WORKER_ENV;
+    use super::{WORKER_ENV, drm_render_minor};
+
+    #[test]
+    fn drm_render_nodes_exclude_primary_nodes_and_other_majors() {
+        assert_eq!(drm_render_minor((226 << 8) | 129), Some(129));
+        assert_eq!(drm_render_minor(226 << 8), None);
+        assert_eq!(drm_render_minor((226 << 8) | 192), None);
+        assert_eq!(drm_render_minor((227 << 8) | 129), None);
+    }
 
     #[test]
     fn worker_environment_allowlist_contains_typed_processing_limit() {
@@ -182,5 +239,6 @@ mod tests {
         assert_eq!(WORKER_ENV.len(), 8);
         assert!(!WORKER_ENV.contains(&"DATABASE_URL"));
         assert!(!WORKER_ENV.contains(&"TELEGRAM_BOT_TOKEN"));
+        assert!(!WORKER_ENV.contains(&"YOINK_WORKER_VAAPI"));
     }
 }

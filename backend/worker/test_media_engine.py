@@ -6,12 +6,32 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import media_engine
 import tool_guard
 
 
 class MediaEngineTests(unittest.TestCase):
+    def test_interleaved_clip_timings_exclude_encoding_from_fetch(self):
+        with patch.object(media_engine, "time") as clock, patch.object(media_engine, "_render_clip") as render:
+            clock.monotonic_ns.side_effect = [ms * 1_000_000 for ms in (0, 10, 40, 45, 50, 51, 60)]
+            render.side_effect = ["smart_cut", "cpu"]
+            timings = media_engine.MediaTimings()
+            timings.render([], 5, 1024)
+            timings.render([], 5, 1024)
+            timings.finish_fetch()
+            self.assertEqual(timings.report(), {"fetch_ms": 16, "processing_ms": 44, "clip_method": "mixed"})
+
+    def test_clip_render_prefers_copy_and_falls_back_to_cpu(self):
+        command = ["ffmpeg", "-c:v", "libx264", "clip.mp4"]
+        for smart, gpu, method in [(True, False, "smart_cut"), (False, True, "vaapi"), (False, False, "cpu")]:
+            with self.subTest(method=method), patch("smart_cut.try_smart_cut", return_value=smart), \
+                    patch("vaapi.try_vaapi", return_value=gpu) as vaapi, patch.object(media_engine, "_bounded_output") as run:
+                self.assertEqual(media_engine._render_clip(command, 5, 1024), method)
+                self.assertEqual(vaapi.called, not smart)
+                self.assertEqual(run.called, not (smart or gpu))
+
     def test_video_presentation_uses_final_container_and_box_order(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "fixture.mp4"

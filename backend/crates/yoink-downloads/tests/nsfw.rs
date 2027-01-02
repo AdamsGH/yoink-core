@@ -74,6 +74,7 @@ impl Delivery for Recorder {
                 .into_iter()
                 .enumerate()
                 .map(|(i, _)| DeliveredMedia {
+                    cover_file_id: None,
                     message_id: 1000 + (call * 10 + i) as i64,
                     file_id: Some(format!("cached_{i}")),
                 })
@@ -332,6 +333,9 @@ async fn metrics_count_real_cache_fresh_success_and_executor_error_events() {
     assert_eq!(snapshot.counters["download_bytes_total"], 16);
     assert!(!snapshot.counters.contains_key("downloads_error"));
     assert_eq!(snapshot.histograms["download_duration_seconds"].count, 1);
+    assert_eq!(snapshot.histograms["media_fetch_seconds"].sum, 0.002);
+    assert_eq!(snapshot.histograms["media_processing_seconds"].sum, 0.003);
+    assert_eq!(snapshot.histograms["telegram_delivery_seconds"].count, 1);
     store.close().await.unwrap();
     let (_dir, store, _, service) = fixture(false).await;
     let metrics = Metrics::default();

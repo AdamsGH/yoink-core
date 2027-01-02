@@ -16,6 +16,7 @@ pub enum CachedMediaKind {
 pub struct CachedMedia {
     kind: CachedMediaKind,
     file_id: String,
+    cover_file_id: Option<String>,
     size_bytes: u64,
     metadata: Option<crate::ContentMetadata>,
 }
@@ -24,11 +25,7 @@ impl CachedMedia {
     pub const MAX_FILE_ID_BYTES: usize = 4096;
     pub const MAX_SIZE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-    pub fn new(
-        kind: CachedMediaKind,
-        file_id: String,
-        size_bytes: u64,
-    ) -> Result<Self, CachedMediaError> {
+    fn validate_id(file_id: &str) -> Result<(), CachedMediaError> {
         if file_id.is_empty()
             || file_id.len() > Self::MAX_FILE_ID_BYTES
             // Bot API uses the same string field for file IDs, URLs and attachment
@@ -39,15 +36,40 @@ impl CachedMedia {
         {
             return Err(CachedMediaError::InvalidFileId);
         }
+        Ok(())
+    }
+
+    pub fn new(
+        kind: CachedMediaKind,
+        file_id: String,
+        size_bytes: u64,
+    ) -> Result<Self, CachedMediaError> {
+        Self::validate_id(&file_id)?;
         if size_bytes == 0 || size_bytes > Self::MAX_SIZE_BYTES {
             return Err(CachedMediaError::InvalidSize);
         }
         Ok(Self {
             kind,
             file_id,
+            cover_file_id: None,
             size_bytes,
             metadata: None,
         })
+    }
+
+    pub fn with_cover_file_id(mut self, cover: Option<String>) -> Result<Self, CachedMediaError> {
+        if let Some(id) = &cover {
+            if self.kind != CachedMediaKind::Video {
+                return Err(CachedMediaError::InvalidFileId);
+            }
+            Self::validate_id(id)?;
+        }
+        self.cover_file_id = cover;
+        Ok(self)
+    }
+
+    pub fn cover_file_id(&self) -> Option<&str> {
+        self.cover_file_id.as_deref()
     }
 
     pub fn with_metadata(

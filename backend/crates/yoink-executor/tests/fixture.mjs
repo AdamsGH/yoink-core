@@ -148,6 +148,20 @@ if (mode.startsWith("music-")) {
 } else if (mode === "identity-progress") {
   emit({ type: "progress", percent: 25, stage: "fetching" }, { operation_id: "not-the-request" });
   emit(await artifactEvent("media.mp4"));
+} else if (mode.startsWith("clip-preview")) {
+  const image = await fs.readFile(new URL("clip-preview.jpg", import.meta.url));
+  const artifacts = [];
+  for (let i = 0; i < Number(process.argv[3] ?? 2); i++) {
+    const path = `clip-001-0${i + 1}.mp4`;
+    const artifact = await writeArtifact(path, Buffer.concat([payload, Buffer.from(`clip-${i}`)]));
+    artifact.video = {width: 32, height: 24, duration: 1, streaming: true};
+    if (mode !== "clip-preview-missing") {
+      const jpeg = mode === "clip-preview-invalid" ? image.subarray(0, -5) : image;
+      await fs.writeFile(path + ".preview.jpg", jpeg);
+    }
+    artifacts.push(artifact);
+  }
+  emit(completed(artifacts));
 } else if (["many", "duplicate", "aggregate-overlimit", "mixed-types"].includes(mode)) {
   const descriptors = [];
   if (mode === "many") {

@@ -194,6 +194,15 @@
               },
               "download_duration_seconds": {
                 "$ref": "#/components/schemas/Histogram"
+              },
+              "media_fetch_seconds": {
+                "$ref": "#/components/schemas/Histogram"
+              },
+              "media_processing_seconds": {
+                "$ref": "#/components/schemas/Histogram"
+              },
+              "telegram_delivery_seconds": {
+                "$ref": "#/components/schemas/Histogram"
               }
             }
           }

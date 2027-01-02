@@ -1,0 +1,6 @@
+services:
+  yoink:
+    devices:
+      - "${YOINK_VAAPI_RENDER_NODE:?Set the AMD DRM render node}:/dev/dri/renderD191:rw"
+    group_add:
+      - "${YOINK_VAAPI_RENDER_GID:?Set the render node numeric group ID}"

@@ -36,6 +36,10 @@ pub fn media_cache_key(request: &DownloadRequest) -> Result<MediaCacheKey, Store
         && !request.params().send_as_file()
     {
         object.insert("telegram_streaming".into(), serde_json::Value::Bool(true));
+        if request.clip_range().is_some() || !request.params().clips().is_empty() {
+            // Old clip uploads have no representative thumbnail or reusable cover.
+            object.insert("clip_preview".into(), serde_json::Value::Bool(true));
+        }
     }
     // A local diagnostic preference does not change media bytes or invalidate
     // pre-existing v1 cache identities. Cached file IDs have no local probe report.

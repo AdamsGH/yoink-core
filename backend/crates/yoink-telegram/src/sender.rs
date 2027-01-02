@@ -3,10 +3,11 @@ use std::{collections::HashSet, future::Future, task::Poll, time::Duration};
 use teloxide::{
     ApiError, Bot, RequestError,
     payloads::{
-        SendAudioSetters, SendChatActionSetters, SendDocumentSetters, SendMediaGroupSetters,
+        SendAudioSetters, SendChatActionSetters, SendDocumentSetters, SendMediaGroup,
         SendMessageSetters, SendPhotoSetters, SendVideoSetters,
     },
     prelude::{ChatId, Requester},
+    requests::{MultipartPayload, MultipartRequest, Payload},
     types::{
         ChatAction, InputFile, InputMedia, InputMediaAudio, InputMediaDocument, InputMediaPhoto,
         InputMediaVideo, Message, MessageId, ParseMode, ReplyParameters, ThreadId,
@@ -175,6 +176,64 @@ fn input_file(artifact: DeliveryArtifact) -> InputFile {
     }
 }
 
+fn duplicate_input_file(artifact: &DeliveryArtifact) -> std::io::Result<InputFile> {
+    match artifact {
+        DeliveryArtifact::Upload(upload) => Ok(InputFile::read(tokio::fs::File::from_std(
+            upload.file().try_clone()?,
+        ))
+        .file_name(upload.filename.clone())),
+        DeliveryArtifact::Cached(cached) => Ok(InputFile::file_id(teloxide::types::FileId(
+            cached.file_id().to_owned(),
+        ))),
+    }
+}
+
+fn rewind_upload(artifact: &DeliveryArtifact) -> std::io::Result<()> {
+    use std::io::Seek;
+    if let DeliveryArtifact::Upload(upload) = artifact {
+        upload.file().rewind()?;
+    }
+    Ok(())
+}
+
+struct ClipImages {
+    thumbnail: Option<InputFile>,
+    cover: InputFile,
+}
+
+fn clip_images(artifact: &DeliveryArtifact, spoiler: bool) -> Option<ClipImages> {
+    if spoiler {
+        // Do not supply a separate picture for media hidden by a spoiler.
+        return None;
+    }
+    match artifact {
+        DeliveryArtifact::Upload(upload) => {
+            let jpeg = upload.clip_preview()?;
+            Some(ClipImages {
+                thumbnail: Some(InputFile::memory(jpeg.to_vec()).file_name("thumbnail.jpg")),
+                cover: InputFile::memory(jpeg.to_vec()).file_name("cover.jpg"),
+            })
+        }
+        DeliveryArtifact::Cached(cached) => Some(ClipImages {
+            thumbnail: None,
+            cover: InputFile::file_id(teloxide::types::FileId(cached.cover_file_id()?.to_owned())),
+        }),
+    }
+}
+
+fn preview_rejected(error: &RequestError) -> bool {
+    matches!(
+        error,
+        RequestError::Api(
+            ApiError::ImageProcessFailed
+                | ApiError::WrongFileId
+                | ApiError::WrongFileIdOrUrl
+                | ApiError::FileIdInvalid
+                | ApiError::PhotoAsInputFileRequired
+        )
+    )
+}
+
 fn input_media(
     kind: MediaKind,
     artifact: DeliveryArtifact,
@@ -182,7 +241,17 @@ fn input_media(
     caption: Option<&MediaCaption>,
 ) -> InputMedia {
     let info = video_info(&artifact);
-    let file = input_file(artifact);
+    input_media_with_file(kind, input_file(artifact), info, spoiler, caption, None)
+}
+
+fn input_media_with_file(
+    kind: MediaKind,
+    file: InputFile,
+    info: Option<VideoPresentation>,
+    spoiler: bool,
+    caption: Option<&MediaCaption>,
+    images: Option<ClipImages>,
+) -> InputMedia {
     macro_rules! configure {
         ($media:expr) => {{
             let mut media = $media;
@@ -202,6 +271,10 @@ fn input_media(
         }
         MediaKind::Video => {
             let mut media = configure!(InputMediaVideo::new(file));
+            if let Some(images) = images {
+                media.thumbnail = images.thumbnail;
+                media.cover = Some(images.cover);
+            }
             if let Some(info) = info {
                 media.width = Some(info.width);
                 media.height = Some(info.height);
@@ -250,6 +323,7 @@ fn validate_messages(
     kinds: &[MediaKind],
     expected_chat: i64,
     expected_thread: Option<ThreadId>,
+    clip: bool,
 ) -> Result<Vec<DeliveredMedia>, DeliveryError> {
     if messages.len() != kinds.len() {
         return Err(DeliveryError::Unknown);
@@ -269,9 +343,23 @@ fn validate_messages(
         receipts.push(DeliveredMedia {
             message_id,
             file_id: Some(file_id),
+            cover_file_id: (clip && kind == MediaKind::Video)
+                .then(|| clip_cover_file_id(&message))
+                .flatten(),
         });
     }
     Ok(receipts)
+}
+
+fn clip_cover_file_id(message: &Message) -> Option<String> {
+    message
+        .video()?
+        .cover
+        .as_ref()?
+        .iter()
+        .filter(|photo| !photo.file.id.0.is_empty())
+        .max_by_key(|photo| u64::from(photo.width) * u64::from(photo.height))
+        .map(|photo| photo.file.id.0.clone())
 }
 
 fn video_request(
@@ -337,22 +425,29 @@ async fn send_single(
                     .show_caption_above_media(caption.is_some_and(|caption| caption.above));
                 video_request(request, info, youtube.as_ref().and_then(|v| v.start))
             };
+            if let Some(images) = clip_images(&artifact, spoiler) {
+                let Ok(first) = duplicate_input_file(&artifact) else {
+                    return configure!(video(input_file(artifact)));
+                };
+                let mut request = video(first).cover(images.cover);
+                if let Some(thumbnail) = images.thumbnail {
+                    request = request.thumbnail(thumbnail);
+                }
+                let result = configure!(request);
+                if !result.as_ref().is_err_and(preview_rejected)
+                    || rewind_upload(&artifact).is_err()
+                {
+                    return result;
+                }
+                return configure!(video(input_file(artifact)));
+            }
             // A cover URL can fail for private or deleted videos. Retry only an
             // explicit rejection, never an ambiguous transport failure.
             let Some(source) = youtube.as_ref().filter(|_| !spoiler) else {
                 return configure!(video(input_file(artifact)));
             };
-            let first = match &artifact {
-                DeliveryArtifact::Cached(cached) => {
-                    InputFile::file_id(teloxide::types::FileId(cached.file_id().to_owned()))
-                }
-                DeliveryArtifact::Upload(upload) => {
-                    let Ok(file) = upload.file().try_clone() else {
-                        return configure!(video(input_file(artifact)));
-                    };
-                    InputFile::read(tokio::fs::File::from_std(file))
-                        .file_name(upload.filename.clone())
-                }
+            let Ok(first) = duplicate_input_file(&artifact) else {
+                return configure!(video(input_file(artifact)));
             };
             let result = configure!(video(first).cover(InputFile::url(source.cover.clone())));
             if !matches!(
@@ -365,17 +460,48 @@ async fn send_single(
             ) {
                 return result;
             }
-            if let DeliveryArtifact::Upload(upload) = &artifact {
-                use std::io::Seek;
-                let mut file = upload.file();
-                if file.rewind().is_err() {
-                    return result;
-                }
+            if rewind_upload(&artifact).is_err() {
+                return result;
             }
             configure!(video(input_file(artifact)))
         }
         MediaKind::Audio => configure!(bot.send_audio(chat, input_file(artifact))),
         MediaKind::Document => configure!(bot.send_document(chat, input_file(artifact))),
+    }
+}
+
+// teloxide-core 0.13 serializes album covers but does not collect their file
+// parts. Extend only the attachment traversal and keep its streaming transport.
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+struct AlbumWithCovers(SendMediaGroup);
+
+impl Payload for AlbumWithCovers {
+    type Output = <SendMediaGroup as Payload>::Output;
+    const NAME: &'static str = <SendMediaGroup as Payload>::NAME;
+}
+
+impl MultipartPayload for AlbumWithCovers {
+    fn copy_files(&self, into: &mut dyn FnMut(InputFile)) {
+        self.0.copy_files(into);
+        for item in &self.0.media {
+            if let InputMedia::Video(video) = item
+                && let Some(cover) = &video.cover
+            {
+                into(cover.clone());
+            }
+        }
+    }
+
+    fn move_files(&mut self, into: &mut dyn FnMut(InputFile)) {
+        self.0.move_files(into);
+        for item in &mut self.0.media {
+            if let InputMedia::Video(video) = item
+                && let Some(cover) = video.cover.take()
+            {
+                into(cover);
+            }
+        }
     }
 }
 
@@ -388,7 +514,52 @@ async fn send_group(
     spoiler: bool,
     caption: Option<&MediaCaption>,
 ) -> Result<Vec<Message>, RequestError> {
-    let media: Vec<InputMedia> = kinds
+    let group = |media: Vec<InputMedia>| {
+        let mut request = SendMediaGroup::new(ChatId(target.chat_id()), media);
+        request.message_thread_id = thread;
+        request.reply_parameters = media_reply(target);
+        request
+    };
+    let previews: Vec<_> = kinds
+        .iter()
+        .zip(&artifacts)
+        .map(|(&kind, artifact)| {
+            if kind == MediaKind::Video {
+                clip_images(artifact, spoiler)
+            } else {
+                None
+            }
+        })
+        .collect();
+    if previews.iter().any(Option::is_some) {
+        let media = kinds
+            .iter()
+            .copied()
+            .zip(&artifacts)
+            .zip(previews)
+            .enumerate()
+            .map(|(index, ((kind, artifact), images))| {
+                Ok(input_media_with_file(
+                    kind,
+                    duplicate_input_file(artifact)?,
+                    video_info(artifact),
+                    spoiler,
+                    if index == 0 { caption } else { None },
+                    images,
+                ))
+            })
+            .collect::<std::io::Result<Vec<_>>>();
+        if let Ok(media) = media {
+            let request = MultipartRequest::new(bot.clone(), AlbumWithCovers(group(media)));
+            let result = request.await;
+            if !result.as_ref().is_err_and(preview_rejected)
+                || artifacts.iter().try_for_each(rewind_upload).is_err()
+            {
+                return result;
+            }
+        }
+    }
+    let media = kinds
         .iter()
         .copied()
         .zip(artifacts)
@@ -402,14 +573,7 @@ async fn send_group(
             )
         })
         .collect();
-    let mut request = bot.send_media_group(ChatId(target.chat_id()), media);
-    if let Some(thread) = thread {
-        request = request.message_thread_id(thread);
-    }
-    if let Some(reply) = media_reply(target) {
-        request = request.reply_parameters(reply);
-    }
-    request.await
+    MultipartRequest::new(bot.clone(), group(media)).await
 }
 
 fn media_reply(target: DeliveryTarget) -> Option<ReplyParameters> {
@@ -604,6 +768,7 @@ impl TelegramDelivery {
                 return Ok(vec![DeliveredMedia {
                     message_id: i64::from(message.id.0),
                     file_id: None,
+                    cover_file_id: None,
                 }]);
             }
             let is_cached = matches!(artifacts.first(), Some(DeliveryArtifact::Cached(_)));
@@ -632,6 +797,7 @@ impl TelegramDelivery {
             let caption = presentation
                 .as_ref()
                 .and_then(|presentation| MediaCaption::new(target, presentation, &artifacts));
+            let clip = presentation.as_ref().is_some_and(|p| !p.clips.is_empty());
             let kind = if kinds.contains(&MediaKind::Video) {
                 MediaKind::Video
             } else {
@@ -657,7 +823,7 @@ impl TelegramDelivery {
                     .await
                     .map_err(|error| classify_delivery_error_for_origin(&error, is_cached))?;
                     let receipts =
-                        validate_messages(vec![message], &kinds, target.chat_id(), thread)?;
+                        validate_messages(vec![message], &kinds, target.chat_id(), thread, clip)?;
                     Ok(receipts)
                 } else {
                     let messages = send_group(
@@ -671,7 +837,7 @@ impl TelegramDelivery {
                     )
                     .await
                     .map_err(|error| classify_delivery_error_for_origin(&error, is_cached))?;
-                    validate_messages(messages, &kinds, target.chat_id(), thread)
+                    validate_messages(messages, &kinds, target.chat_id(), thread, clip)
                 }
             };
             // Announce before polling the upload, including sends that finish in one poll.
@@ -725,6 +891,7 @@ mod upload_start_tests {
         tx.send(Ok(vec![DeliveredMedia {
             message_id: 1001,
             file_id: None,
+            cover_file_id: None,
         }]))
         .unwrap();
         assert_eq!(upload.await.unwrap()[0].message_id, 1001);
@@ -754,6 +921,10 @@ fn classify_delivery_error_for_origin(error: &RequestError, cached: bool) -> Del
         _ => DeliveryError::Unknown,
     }
 }
+
+#[cfg(test)]
+#[path = "sender_clip_preview_tests.rs"]
+mod clip_preview_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1076,19 +1247,20 @@ mod tests {
     #[test]
     fn response_fixtures_validate_count_ids_chat_thread_and_media() {
         let kinds = [MediaKind::Photo];
-        let ok = validate_messages(vec![photo_message(1, 7, None)], &kinds, 7, None).unwrap();
+        let ok =
+            validate_messages(vec![photo_message(1, 7, None)], &kinds, 7, None, false).unwrap();
         assert_eq!(ok[0].message_id, 1);
         assert_eq!(ok[0].file_id.as_deref(), Some("fixture-file-id"));
         assert_eq!(
-            validate_messages(Vec::new(), &kinds, 7, None),
+            validate_messages(Vec::new(), &kinds, 7, None, false),
             Err(DeliveryError::Unknown)
         );
         assert_eq!(
-            validate_messages(vec![photo_message(0, 7, None)], &kinds, 7, None),
+            validate_messages(vec![photo_message(0, 7, None)], &kinds, 7, None, false),
             Err(DeliveryError::Unknown)
         );
         assert_eq!(
-            validate_messages(vec![photo_message(1, 8, None)], &kinds, 7, None),
+            validate_messages(vec![photo_message(1, 8, None)], &kinds, 7, None, false),
             Err(DeliveryError::Unknown)
         );
         assert_eq!(
@@ -1096,7 +1268,8 @@ mod tests {
                 vec![photo_message(1, 7, Some(4))],
                 &kinds,
                 7,
-                Some(ThreadId(MessageId(3)))
+                Some(ThreadId(MessageId(3))),
+                false
             ),
             Err(DeliveryError::Unknown)
         );
@@ -1105,7 +1278,8 @@ mod tests {
                 vec![photo_message(1, 7, None), photo_message(1, 7, None)],
                 &[MediaKind::Photo; 2],
                 7,
-                None
+                None,
+                false
             ),
             Err(DeliveryError::Unknown)
         );
@@ -1114,7 +1288,7 @@ mod tests {
         )
         .expect("safe incomplete response fixture");
         assert_eq!(
-            validate_messages(vec![no_photo], &kinds, 7, None),
+            validate_messages(vec![no_photo], &kinds, 7, None, false),
             Err(DeliveryError::Unknown)
         );
     }

@@ -12,6 +12,7 @@ test-fixtures = []
 pulldown-cmark = { version = "=0.13.4", default-features = false }
 teloxide.workspace = true
 chrono.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 futures = "0.3"
 reqwest = { workspace = true, features = ["json", "multipart", "stream"] }

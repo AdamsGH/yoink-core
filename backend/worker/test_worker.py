@@ -313,6 +313,9 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(len(terminal), 1)
         complete = terminal[0]["event"]
         self.assertEqual(complete["type"], "completed")
+        self.assertGreater(complete["timings"]["fetch_ms"], 0)
+        self.assertGreater(complete["timings"]["processing_ms"], 0)
+        self.assertIsNone(complete["timings"]["clip_method"])
         artifact = complete["artifacts"][0]
         self.assertEqual(artifact["path"], "media-001.mp4")
         self.assertGreater(artifact["size_bytes"], 0)

@@ -84,6 +84,27 @@ test('group fixture preserves topic and reply routing in updates, notices, edits
   assert.equal(send.reply_to_message_id, 10);
 });
 
+test('clip preview parts are validated separately from streaming media', async t => {
+  const source = fixtureMedia();
+  const api = new BotApiFixture({ mediaBytes: source });
+  const port = await api.start();
+  t.after(() => api.close());
+  const form = new FormData();
+  form.set('chat_id', '42');
+  form.set('supports_streaming', 'true');
+  for (const key of ['cover', 'thumbnail']) {
+    form.set(key, 'attach://' + key + '-part');
+    form.set(key + '-part', new Blob([Buffer.from('ffd8ffd9', 'hex')]), key + '.jpg');
+  }
+  form.set('video', 'attach://movie');
+  form.set('movie', new Blob([source], { type: 'video/mp4' }), 'media.mp4');
+  const response = await fetch(`http://127.0.0.1:${port}/bottoken/sendvideo`, { method: 'POST', body: form });
+  assert.equal((await response.json()).result.video.cover[0].file_id, 'fixture-cover-1');
+  assert.deepEqual(api.calls[0].previews, ['thumbnail', 'cover']);
+  assert.equal(api.calls[0].streaming, true);
+  assert.deepEqual(api.lastUploadedBytes, source);
+});
+
 test('default video upload retains bounded original media bytes and safe filename', async t => {
   const source = fixtureMedia();
   const api = new BotApiFixture({ mediaBytes: source, maxRequestBytes: 4096 });

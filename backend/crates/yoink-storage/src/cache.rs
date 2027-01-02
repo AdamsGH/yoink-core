@@ -353,7 +353,7 @@ fn encode_media(media: &[CachedMedia]) -> Result<Value, StoreError> {
     let result: Vec<Value> = media
         .iter()
         .map(|item| {
-            json!({
+            let mut value = json!({
                 "kind": match item.kind() {
                     CachedMediaKind::Photo => "photo",
                     CachedMediaKind::Video => "video",
@@ -363,7 +363,11 @@ fn encode_media(media: &[CachedMedia]) -> Result<Value, StoreError> {
                 "file_id": item.file_id(),
                 "size_bytes": item.size_bytes(),
                 "metadata": item.metadata(),
-            })
+            });
+            if let Some(id) = item.cover_file_id() {
+                value["cover_file_id"] = json!(id);
+            }
+            value
         })
         .collect();
     let value = Value::Array(result);
@@ -390,11 +394,10 @@ fn decode_media(value: Value) -> Result<Vec<CachedMedia>, StoreError> {
         .iter()
         .map(|value| {
             let object = value.as_object().ok_or(StoreError::InvalidStoredData)?;
-            if (object.len() != 3 && object.len() != 4)
-                || object.keys().any(|key| {
-                    !["kind", "file_id", "size_bytes", "metadata"].contains(&key.as_str())
-                })
-            {
+            if object.keys().any(|key| {
+                !["kind", "file_id", "cover_file_id", "size_bytes", "metadata"]
+                    .contains(&key.as_str())
+            }) {
                 return Err(StoreError::InvalidStoredData);
             }
             let kind = match object.get("kind").and_then(Value::as_str) {
@@ -412,7 +415,16 @@ fn decode_media(value: Value) -> Result<Vec<CachedMedia>, StoreError> {
                 .get("size_bytes")
                 .and_then(Value::as_u64)
                 .ok_or(StoreError::InvalidStoredData)?;
+            let cover = object
+                .get("cover_file_id")
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or(StoreError::InvalidStoredData)
+                })
+                .transpose()?;
             let media = CachedMedia::new(kind, file_id.to_owned(), size_bytes)
+                .and_then(|item| item.with_cover_file_id(cover))
                 .map_err(|_| StoreError::InvalidStoredData)?;
             match object.get("metadata") {
                 None | Some(Value::Null) => Ok(media),
@@ -433,8 +445,11 @@ mod tests {
 
     #[test]
     fn validates_and_redacts_bounded_media_payloads() {
-        let media =
-            CachedMedia::new(CachedMediaKind::Video, "private-media-id".into(), 42).unwrap();
+        let media = CachedMedia::new(CachedMediaKind::Video, "private-media-id".into(), 42)
+            .unwrap()
+            .with_cover_file_id(Some("private-cover-id".into()))
+            .unwrap();
+        assert!(!format!("{media:?}").contains("private-cover-id"));
         let encoded = encode_media(std::slice::from_ref(&media)).unwrap();
         assert_eq!(decode_media(encoded).unwrap(), vec![media]);
         assert!(
@@ -449,6 +464,8 @@ mod tests {
         );
         for invalid in [
             json!([]),
+            json!([{"kind":"video","file_id":"x","size_bytes":1,"cover_file_id":"https://example.test/"}]),
+            json!([{"kind":"photo","file_id":"x","size_bytes":1,"cover_file_id":"abc"}]),
             json!([{"kind":"unknown","file_id":"x","size_bytes":1}]),
             json!([{"kind":"photo","file_id":"bad id","size_bytes":1}]),
             json!([{"kind":"photo","file_id":"x","size_bytes":0}]),

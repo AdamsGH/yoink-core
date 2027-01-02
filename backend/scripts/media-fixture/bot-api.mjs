@@ -4,6 +4,24 @@ import { isoBmffMdatPayloads } from './media-format.mjs';
 import { parseMediaBody } from './multipart.mjs';
 import { CommandMenus } from './command-menus.mjs';
 
+function videoPreviews(item, files, used) {
+  const found = [];
+  for (const field of ['thumbnail', 'cover']) {
+    const ref = item[field];
+    if (!ref?.startsWith('attach://')) continue;
+    const name = ref.slice('attach://'.length);
+    const part = files.get(name);
+    assert(part && !used.has(name), 'preview must reference a distinct upload');
+    assert.match(part.headers, /filename="[^"]+\.jpe?g"/i);
+    assert(part.value.length >= 4 && part.value.readUInt16BE() === 0xffd8
+      && part.value.readUInt16BE(part.value.length - 2) === 0xffd9, 'preview must be JPEG');
+    if (field === 'thumbnail') assert(part.value.length < 200000);
+    used.add(name);
+    found.push(field);
+  }
+  return found;
+}
+
 export class BotApiFixture {
   #server;
   #error;
@@ -378,39 +396,17 @@ export class BotApiFixture {
   async #handleMedia(method, req, res, body) {
     this.#sendCalls++;
     if (this.#sendPlan.length) this.#sendMode = this.#sendPlan.shift();
-    const boundary = String(req.headers['content-type'] ?? '').match(/boundary=([^;]+)/)?.[1];
-    let data;
-    let filePart;
-    let uploadedMimeType;
-    if (boundary) {
-      const delimiter = Buffer.from(`--${boundary}`);
-      const parts = [];
-      let offset = 0;
-      while ((offset = body.indexOf(delimiter, offset)) >= 0) {
-        const start = offset + delimiter.length;
-        if (body.subarray(start, start + 2).toString() === '--') break;
-        const headersEnd = body.indexOf(Buffer.from('\r\n\r\n'), start);
-        assert(headersEnd >= 0, 'multipart part must have headers');
-        let end = body.indexOf(delimiter, headersEnd + 4);
-        assert(end >= 0, 'multipart part must terminate at a boundary');
-        if (body.subarray(end - 2, end).toString() === '\r\n') end -= 2;
-        parts.push({ headers: body.subarray(start, headersEnd).toString('latin1'), value: body.subarray(headersEnd + 4, end) });
-        offset = end + 2;
-      }
-      const fileParts = parts.filter(part => /filename="/.test(part.headers));
-      assert(fileParts.length <= 1, 'Telegram upload must contain at most one file');
-      filePart = fileParts[0];
-      assert(parts.every(part => !/filename=/.test(part.headers) || part === filePart), 'unexpected upload filename');
-      data = Object.fromEntries(parts.filter(part => !/filename=/.test(part.headers)).map(part => {
-        const name = part.headers.match(/name="([^"]+)"/)?.[1];
-        assert(name, 'multipart field must have a name');
-        const text = part.value.toString('utf8');
-        return [name, text.startsWith('"') ? JSON.parse(text) : text];
-      }));
-    } else {
-      assert.match(String(req.headers['content-type']), /application\/json/);
-      data = JSON.parse(body.toString('utf8'));
+    const { data, files } = parseMediaBody(String(req.headers['content-type'] ?? ''), body);
+    const used = new Set();
+    const previews = method === 'sendvideo' ? videoPreviews(data, files, used) : [];
+    const primary = [...files.entries()].filter(([name]) => !used.has(name));
+    assert(primary.length <= 1, 'Telegram upload must contain at most one primary file');
+    const filePart = primary[0]?.[1];
+    if (previews.length) {
+      assert(filePart, 'a new preview requires a video upload');
+      assert.equal(data.video, 'attach://' + primary[0][0]);
     }
+    let uploadedMimeType;
     let cachedFileId;
     if (filePart) {
       this.#uploadCalls++;
@@ -441,6 +437,10 @@ export class BotApiFixture {
     const threadId = data.message_thread_id === undefined ? undefined : Number(data.message_thread_id);
     const reply = typeof data.reply_parameters === 'string' ? JSON.parse(data.reply_parameters) : data.reply_parameters;
     const call = { method, status: this.#sendMode, cached: !!cachedFileId, uploadLength: filePart?.value.length ?? 0, chat_id: chat, message_thread_id: threadId, reply_to_message_id: reply?.message_id, has_spoiler: data.has_spoiler === true || data.has_spoiler === 'true', caption: data.caption, parse_mode: data.parse_mode, caption_above: data.show_caption_above_media === true || data.show_caption_above_media === 'true', receivedAt: performance.now() };
+    if (previews.length) {
+      call.previews = previews;
+      call.streaming = String(data.supports_streaming) === 'true';
+    }
     this.#calls.push(call);
     if (this.#sendMode === 'invalid-file-id-once') {
       assert(cachedFileId, 'invalid-ID fixture must target a cached send');
@@ -483,6 +483,9 @@ export class BotApiFixture {
       : kind === 'audio'
         ? { kind, value: { file_id: fileId, file_unique_id: `fixture-audio-unique-${this.#sendCalls}`, duration: 1, performer: 'Fixture', title: 'Fixture audio', mime_type: uploadedMimeType ?? 'audio/mpeg', file_size: fileSize } }
         : { kind, value: { file_id: fileId, file_unique_id: `fixture-document-unique-${this.#sendCalls}`, file_name: 'media.mp4', mime_type: 'video/mp4', file_size: fileSize } };
+    if (previews.includes('cover')) {
+      attachment.value.cover = [{ file_id: 'fixture-cover-' + this.#sendCalls, file_unique_id: 'fixture-cover', width: 320, height: 180 }];
+    }
     const message = this.#message(123456, chat, null, 9000 + this.#sendCalls, attachment, this.#sendMode === 'wrong-thread' ? (threadId ?? 0) + 1 : threadId);
     call.messageId = message.message_id;
     this.#messages.set(`${chat}:${message.message_id}`, message);
@@ -516,6 +519,7 @@ export class BotApiFixture {
         used.add(name);
         const part = files.get(name);
         assert(part, 'album attachment reference must resolve');
+        if (item.type === 'video') videoPreviews(item, files, used);
         bytes = part.value;
         assert(bytes.length > 0 && bytes.length <= 2 * 1024 * 1024, 'album item byte bounds');
         assert.equal(part.headers.match(/filename="([^"]+)"/)?.[1], expected.filename, 'album filename');

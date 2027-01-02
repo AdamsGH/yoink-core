@@ -37,7 +37,7 @@ For trailing clip arguments, a colon-form final value later than START is an abs
 
 `/cut URL` and `/cut URL START` open the private clip dialog. Confirmation freezes the selected ranges and quality.
 
-A full video can reuse a compatible video stream. A precise cut needs a new keyframe, so the worker re-encodes the video. For a local HLS range it decodes the short lead-in before trimming to avoid skipping to the next keyframe.
+For compatible H.264 clips, Smart Cut copies the video between keyframes and re-encodes only the edges. If the worker cannot verify the joins, or if the video needs resizing, it encodes the whole clip. Eligible MP4 clips can use AMD VA-API when enabled. Otherwise the worker uses the CPU. These choices do not change the requested time range.
 
 ## Plain URL messages
 
@@ -47,7 +47,9 @@ In groups, the URL must reply to this bot or originate through its inline mode. 
 
 For a single YouTube video, a link with `?t=1m30s` or `?start=90` requests the full video with playback starting at 90 seconds. Append an end or duration to request a clip instead. Other supported timestamp links can open the private clip dialog. Active clip input takes precedence. Use `/cancel` before starting an unrelated implicit download.
 
-Yoink sends the YouTube cover for individual videos without spoilers. Telegram clients decide how to display the cover and playback position. For new MP4 uploads, Yoink supplies dimensions and duration when available. It advertises streaming only when the movie metadata precedes the media data.
+Yoink uses the YouTube cover for individual full videos without spoilers. For clips, it selects a local frame from the finished video instead of using the original video's cover. It avoids dark or empty frames when possible. A missing preview does not block delivery. Telegram can ignore a supplied thumbnail. On cache hits Yoink can reuse a cover file ID returned by Telegram, but not a thumbnail.
+
+For new MP4 uploads, Yoink supplies dimensions and duration when available. It sets [`supports_streaming`](https://core.telegram.org/bots/api#sendvideo) only when movie metadata precedes media data. This lets compatible clients start playback before the file finishes downloading. The bot still finishes the clip before sending it. A full video's playback timestamp is not applied a second time to a clip.
 
 Music domains remain reserved for Music. An inline result does not bypass destination checks.
 

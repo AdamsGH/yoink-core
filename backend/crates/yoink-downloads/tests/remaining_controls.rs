@@ -58,6 +58,7 @@ impl Delivery for Recorder {
                     .unwrap()
                     .push((a.filename.clone(), a.media_info.is_some()));
                 receipts.push(DeliveredMedia {
+                    cover_file_id: None,
                     message_id: 77 + receipts.len() as i64,
                     file_id: None,
                 });
